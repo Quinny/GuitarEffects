@@ -1,7 +1,13 @@
 #define CROW_MAIN
 
+#include <cstring>
 #include <fstream>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "visualization/visualizer.h"
@@ -34,7 +40,7 @@ std::vector<AudioDevice> GetAllDevices() {
 
 std::vector<AudioDevice>
 FilterDevices(const std::vector<AudioDevice>& devices,
-              const std::function<bool(const AudioDevice&)> predicate) {
+              const std::function<bool(const AudioDevice&)>& predicate) {
   std::vector<AudioDevice> filtered_devices;
   for (const auto& device : devices) {
     if (predicate(device)) {
@@ -62,6 +68,11 @@ struct DeviceSelections {
 
 void WriteSelections(const DeviceSelections& selections) {
   std::ofstream devices_file("devices.txt");
+  if (!devices_file) {
+    std::cerr << "Warning: failed to save device selections to devices.txt"
+              << std::endl;
+    return;
+  }
   devices_file << selections.input_device.info.name << "\n"
                << selections.output_device.info.name;
 }
@@ -104,6 +115,36 @@ ReadSelectionsFromFile(const std::vector<AudioDevice>& all_devices) {
                                 .output_device = output_device.front()}};
 }
 
+const AudioDevice& PromptDeviceSelection(
+    const std::vector<AudioDevice>& candidates,
+    const std::string& prompt_label) {
+  if (candidates.empty()) {
+    throw std::runtime_error("No available " + prompt_label);
+  }
+  std::cout << "Available " << prompt_label << ":" << std::endl;
+  ShowDevices(candidates);
+  while (true) {
+    int selected_id = -1;
+    std::cout << "> ";
+    if (!(std::cin >> selected_id)) {
+      if (std::cin.eof()) {
+        throw std::runtime_error("EOF while reading device selection");
+      }
+      std::cin.clear();
+      std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+      std::cout << "Invalid input; enter a device ID." << std::endl;
+      continue;
+    }
+    for (const auto& device : candidates) {
+      if (static_cast<int>(device.device_index) == selected_id) {
+        return device;
+      }
+    }
+    std::cout << "Device ID " << selected_id << " is not a valid selection."
+              << std::endl;
+  }
+}
+
 DeviceSelections SelectDevices() {
   auto all_devices = GetAllDevices();
   MaybeError<DeviceSelections> file_selections =
@@ -113,32 +154,25 @@ DeviceSelections SelectDevices() {
   }
 
   std::cout << file_selections.error_message << std::endl;
-  std::cout << "Available input devices:" << std::endl;
-  ShowDevices(FilterDevices(all_devices, [](const AudioDevice& device) {
-    return device.info.inputChannels > 0;
-  }));
-  int selected_input_device;
-  std::cout << "> ";
-  std::cin >> selected_input_device;
+  const auto input_devices =
+      FilterDevices(all_devices, [](const AudioDevice& device) {
+        return device.info.inputChannels > 0;
+      });
+  const auto output_devices =
+      FilterDevices(all_devices, [](const AudioDevice& device) {
+        return device.info.outputChannels > 0;
+      });
 
-  std::cout << "Available output devices:" << std::endl;
-  ShowDevices(FilterDevices(all_devices, [](const AudioDevice& device) {
-    return device.info.outputChannels > 0;
-  }));
-  int selected_output_device;
-  std::cout << "> ";
-  std::cin >> selected_output_device;
-
-  RtAudio audio_interface;
   DeviceSelections selections{
-      .input_device = all_devices[selected_input_device],
-      .output_device = all_devices[selected_output_device]};
+      .input_device = PromptDeviceSelection(input_devices, "input devices"),
+      .output_device = PromptDeviceSelection(output_devices, "output devices"),
+  };
   WriteSelections(selections);
   return selections;
 }
 
 int main(int argc, char* argv[]) {
-  bool in_debug_mode = argc > 1 && strcmp(argv[1], "debug") == 0;
+  bool in_debug_mode = argc > 1 && std::strcmp(argv[1], "debug") == 0;
 
   crow::SimpleApp app;
   PedalBoard pedal_board;
@@ -153,51 +187,62 @@ int main(int argc, char* argv[]) {
         updates_handler.RegisterConnection(&conn);
       })
       .onclose(
-          [&](crow::websocket::connection& conn, const std::string& reason) {
+          [&](crow::websocket::connection& conn, const std::string& /* reason */) {
             updates_handler.RemoveConnection(&conn);
           });
 
   AddPedalHandler add_pedal_handler(&pedal_board, &updates_handler);
-  CROW_ROUTE(app, "/add_pedal/<string>")(add_pedal_handler);
+  CROW_ROUTE(app, "/add_pedal/<string>")
+      .methods("GET"_method, "POST"_method)(add_pedal_handler);
 
   RemovePedalHandler remove_pedal_handler(&pedal_board, &updates_handler);
-  CROW_ROUTE(app, "/remove_pedal/<int>")(remove_pedal_handler);
+  CROW_ROUTE(app, "/remove_pedal/<int>")
+      .methods("GET"_method, "POST"_method)(remove_pedal_handler);
 
   PushButtonHandler push_button_handler(&pedal_board, &updates_handler);
-  CROW_ROUTE(app, "/push_button/<int>")(push_button_handler);
+  CROW_ROUTE(app, "/push_button/<int>")
+      .methods("GET"_method, "POST"_method)(push_button_handler);
 
   AdjustKnobHandler adjust_knob_handler(&pedal_board, &updates_handler);
-  CROW_ROUTE(app, "/adjust_knob/<int>")(adjust_knob_handler);
+  CROW_ROUTE(app, "/adjust_knob/<int>")
+      .methods("GET"_method, "POST"_method)(adjust_knob_handler);
 
   AvailablePedalHandler available_pedal_handler;
   CROW_ROUTE(app, "/available_pedals")(available_pedal_handler);
 
+  StaticFileHandler static_file_handler(/* directory = */ "static");
   CROW_ROUTE(app, "/")
-  ([]() {
-    StaticFileHandler static_file_handler(/* directory = */ "static");
-    return static_file_handler("index.html");
+  ([handler = static_file_handler]() {
+    return handler("index.html");
   });
 
   TemperatureHandler temperature_handler;
   CROW_ROUTE(app, "/temp")(temperature_handler);
 
-  StaticFileHandler static_file_handler(/* directory = */ "static");
-  CROW_ROUTE(app, "/<string>")(static_file_handler);
+  CROW_ROUTE(app, "/<string>")(StaticFileHandler(static_file_handler));
 
   FrameBuffer frame_buffer(/* max_size= */ 44100);
   Visualizer v(&frame_buffer, /* fps= */ 30);
 
-  Playback pb(/* filename= */ "../recording");
-  auto transform = [in_debug_mode, &pedal_board, &pb,
-                    &frame_buffer](SignalType input) {
-    auto out = pedal_board.Transform(in_debug_mode ? pb.next() : input);
-    frame_buffer.Add(out);
-    return out;
+  Playback pb;
+  if (in_debug_mode) {
+    pb.Load("../recording");
+  }
+  auto transform_block = [in_debug_mode, &pedal_board, &pb, &frame_buffer](
+                             SignalType* buffer, unsigned int num_frames) {
+    if (in_debug_mode && !pb.empty()) {
+      for (unsigned int i = 0; i < num_frames; ++i) {
+        buffer[i] = pb.next();
+      }
+    }
+    pedal_board.TransformBlock(buffer, num_frames);
+    frame_buffer.AddBlock(buffer, num_frames);
   };
 
   auto selections = SelectDevices();
-  AudioTransformer at(transform, selections.input_device.device_index,
+  AudioTransformer at(transform_block, selections.input_device.device_index,
                       selections.output_device.device_index);
+  pedal_board.SetSampleRate(at.sample_rate());
   at.Start();
 
   if (!in_debug_mode) {
@@ -206,5 +251,8 @@ int main(int argc, char* argv[]) {
 
   std::thread app_thread([&]() { app.port(in_debug_mode ? 8080 : 80).run(); });
   v.BlockingStart();
+  app.stop();
   app_thread.join();
+  at.Stop();
+  return 0;
 }

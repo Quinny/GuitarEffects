@@ -2,45 +2,80 @@
 #define SCREEN_H
 
 #include <SDL2/SDL.h>
+#include <iostream>
+#include <string>
+#include <vector>
 
 #include "visualization/sdl-ptrs.h"
 
-// A nice wrapper around an SDL screen.
+// A RAII wrapper around an SDL window and renderer.
 class Screen {
  public:
-  Screen(const std::string& title) {
-    SDL_Init(SDL_INIT_VIDEO);
+  explicit Screen(const std::string& title) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+      std::cerr << "SDL_Init failed: " << SDL_GetError() << std::endl;
+      open_ = false;
+      return;
+    }
+
     SDL_DisplayMode display_mode;
-    SDL_GetCurrentDisplayMode(/* display_index = */ 0, &display_mode);
-    width_ = display_mode.w;
-    height_ = display_mode.h;
+    if (SDL_GetCurrentDisplayMode(/* display_index = */ 0, &display_mode) == 0 &&
+        display_mode.w > 0 && display_mode.h > 0) {
+      width_ = display_mode.w;
+      height_ = display_mode.h;
+    } else {
+      width_ = 800;
+      height_ = 480;
+    }
 
-    window_.reset(SDL_CreateWindow(title.c_str(), /* x= */ 0, /* y= */ 0,
-                                   width_, height_, SDL_WINDOW_SHOWN));
-    window_surface_.reset(SDL_GetWindowSurface(window_.get()));
+    window_.reset(SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED,
+                                   SDL_WINDOWPOS_CENTERED, width_, height_,
+                                   SDL_WINDOW_SHOWN));
+    if (!window_) {
+      std::cerr << "SDL_CreateWindow failed: " << SDL_GetError() << std::endl;
+      SDL_Quit();
+      open_ = false;
+      return;
+    }
 
-// For some reason unknown to me, the window renderer needs to be created
-// in a different way depending on the platform. Doing it the wrong way
-// will result in a window which is never updated.
-#ifdef __APPLE__
-    renderer_.reset(SDL_GetRenderer(window_.get()));
-#else
-    renderer_.reset(
-        SDL_CreateRenderer(window_.get(), /* index = */ -1, /* flags= */ 0));
-#endif
+    renderer_.reset(SDL_CreateRenderer(
+        window_.get(), /* index = */ -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC));
+    if (!renderer_) {
+      renderer_.reset(SDL_CreateRenderer(window_.get(), /* index = */ -1, 0));
+    }
+    if (!renderer_) {
+      std::cerr << "SDL_CreateRenderer failed: " << SDL_GetError() << std::endl;
+      window_.reset();
+      SDL_Quit();
+      open_ = false;
+      return;
+    }
   }
 
-  int width() { return width_; }
-  int height() { return height_; }
+  bool is_open() const { return open_ && window_ && renderer_; }
+  int width() const { return width_; }
+  int height() const { return height_; }
 
-  void Update() { SDL_RenderPresent(renderer_.get()); }
+  void Update() {
+    if (renderer_) {
+      SDL_RenderPresent(renderer_.get());
+    }
+  }
 
   void DrawLines(const std::vector<SDL_Point>& points) {
+    if (!renderer_ || points.size() < 2) {
+      return;
+    }
     SDL_SetRenderDrawColor(renderer_.get(), 255, 255, 255, 255);
-    SDL_RenderDrawLines(renderer_.get(), points.data(), points.size());
+    SDL_RenderDrawLines(renderer_.get(), points.data(),
+                        static_cast<int>(points.size()));
   }
 
   void Clear() {
+    if (!renderer_) {
+      return;
+    }
     SDL_SetRenderDrawColor(renderer_.get(), 0, 0, 0, 255);
     SDL_RenderClear(renderer_.get());
   }
@@ -50,9 +85,9 @@ class Screen {
       return;
     }
 
-    window_surface_.reset();
-    window_.reset();
+    // Destroy renderer before window as required by SDL2.
     renderer_.reset();
+    window_.reset();
     SDL_Quit();
     open_ = false;
   }
@@ -61,11 +96,10 @@ class Screen {
 
  private:
   SdlWindowPtr window_;
-  SdlSurfacePtr window_surface_;
   SdlRendererPtr renderer_;
   bool open_ = true;
-  int width_;
-  int height_;
+  int width_ = 800;
+  int height_ = 480;
 };
 
 #endif /* SCREEN_H */

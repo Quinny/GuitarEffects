@@ -4,30 +4,55 @@
 #include "AudioFile/AudioFile.h"
 #include "pedal_registry.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstddef>
 #include <dirent.h>
+#include <iostream>
+#include <string>
+#include <vector>
 
-// A pedal which allows for looping of WAV files ontop of the input signal.
-class WavLooper : public Pedal {
+// A pedal which allows for looping of WAV files on top of the input signal.
+class WavLooper : public PedalBase<WavLooper> {
  public:
   // The provided directory is where the pedal will look for files to load.
-  WavLooper(const std::string& directory)
-      : file_paths_(GetAllFiles(directory)) {
-    current_file_.load(file_paths_[current_file_index_]);
+  explicit WavLooper(const std::string& directory) {
+    const auto paths = GetAllWavFiles(directory);
+    for (const auto& path : paths) {
+      AudioFile<SignalType> audio_file;
+      if (audio_file.load(path) && audio_file.getNumChannels() > 0 &&
+          audio_file.getNumSamplesPerChannel() > 0) {
+        loaded_files_.push_back(std::move(audio_file));
+      }
+    }
+    if (loaded_files_.empty()) {
+      std::cerr << "WavLooper: no valid .wav files found in " << directory
+                << std::endl;
+    }
   }
 
   SignalType Transform(SignalType input) override {
-    // Blend the input and the wav file frame together.
-    auto output = input + (wav_blend_ *
-                           current_file_.samples[channel_index_][frame_index_]);
-
-    // TODO: This will only work with 2 channel wav file input.
-    channel_index_++;
-    if (channel_index_ >= current_file_.getNumChannels()) {
-      channel_index_ = 0;
-      frame_index_ =
-          (frame_index_ + 1) % current_file_.getNumSamplesPerChannel();
+    if (loaded_files_.empty()) {
+      return input;
     }
-    return output;
+
+    const auto& current_file = loaded_files_[current_file_index_];
+    const int num_channels = current_file.getNumChannels();
+    const int num_samples = current_file.getNumSamplesPerChannel();
+    if (num_channels <= 0 || num_samples <= 0) {
+      return input;
+    }
+
+    double wav_sample = 0.0;
+    for (int ch = 0; ch < num_channels; ++ch) {
+      wav_sample += current_file.samples[static_cast<std::size_t>(ch)]
+                                        [static_cast<std::size_t>(frame_index_)];
+    }
+    wav_sample /= static_cast<double>(num_channels);
+
+    frame_index_ = (frame_index_ + 1) % num_samples;
+    return static_cast<SignalType>(input + (wav_blend_ * wav_sample));
   }
 
   PedalInfo Describe() override {
@@ -46,48 +71,66 @@ class WavLooper : public Pedal {
   }
 
   void AdjustKnob(const PedalKnob& pedal_knob) override {
+    if (!std::isfinite(pedal_knob.value)) {
+      return;
+    }
     if (pedal_knob.name == "file") {
-      current_file_index_ = static_cast<int>(pedal_knob.value);
-      // Ensure that we don't go negative and that we loop around when we
-      // surpass the number of files.
-      current_file_index_ =
-          std::max(current_file_index_, 0) % file_paths_.size();
-      current_file_.load(file_paths_[current_file_index_]);
+      if (loaded_files_.empty()) {
+        return;
+      }
+      const int n = static_cast<int>(loaded_files_.size());
+      const int raw = static_cast<int>(pedal_knob.value);
+      const std::size_t next_index =
+          static_cast<std::size_t>(((raw % n) + n) % n);
+      if (next_index != current_file_index_) {
+        current_file_index_ = next_index;
+        frame_index_ = 0;
+      }
     } else if (pedal_knob.name == "wav_blend") {
-      wav_blend_ = pedal_knob.value;
+      wav_blend_ = std::clamp(pedal_knob.value, 0.0, 2.0);
     }
   }
 
  private:
-  // TODO: Is there a more graceful way to handle failures than just asserting
-  // here?
-  std::vector<std::string> GetAllFiles(const std::string& directory_path) {
-    DIR* directory = opendir(directory_path.c_str());
-    assert(directory != nullptr);
+  static bool HasWavExtension(const std::string& filename) {
+    if (filename.size() < 4) {
+      return false;
+    }
+    std::string ext = filename.substr(filename.size() - 4);
+    for (char& c : ext) {
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return ext == ".wav";
+  }
 
+  static std::vector<std::string> GetAllWavFiles(
+      const std::string& directory_path) {
     std::vector<std::string> files;
-    struct dirent* entity;
-    for (struct dirent* entity = readdir(directory); entity != nullptr;
-         entity = readdir(directory)) {
-      auto entity_name = directory_path + std::string(entity->d_name);
-      if (entity->d_type == DT_REG) {
-        files.push_back(std::move(entity_name));
-      }
+    DIR* directory = opendir(directory_path.c_str());
+    if (!directory) {
+      return files;
     }
 
-    // The files can't be empty otherwise this will segfault.
-    assert(!files.empty());
-
+    const std::string prefix =
+        (!directory_path.empty() && directory_path.back() == '/')
+            ? directory_path
+            : directory_path + "/";
+    for (struct dirent* entity = readdir(directory); entity != nullptr;
+         entity = readdir(directory)) {
+      const std::string name(entity->d_name);
+      if (HasWavExtension(name)) {
+        files.push_back(prefix + name);
+      }
+    }
     closedir(directory);
+    std::sort(files.begin(), files.end());
     return files;
   }
 
-  int channel_index_ = 0;
   int frame_index_ = 0;
-  int current_file_index_ = 0;
+  std::size_t current_file_index_ = 0;
   double wav_blend_ = 1.0;
-  AudioFile<SignalType> current_file_;
-  std::vector<std::string> file_paths_;
+  std::vector<AudioFile<SignalType>> loaded_files_;
 };
 
 REGISTER_PEDAL("WavLooper", []() {

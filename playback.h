@@ -1,7 +1,9 @@
 #ifndef PLAYBACK_H
 #define PLAYBACK_H
 
+#include <cstddef>
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include "signal_type.h"
@@ -14,25 +16,39 @@
 // through the effects loop.
 class Playback {
  public:
-  Playback(const std::string& filename) {
+  Playback() = default;
+
+  explicit Playback(const std::string& filename) { Load(filename); }
+
+  bool Load(const std::string& filename) {
+    frames_.clear();
+    next_frame_ = 0;
     std::ifstream stream(filename);
+    if (!stream) {
+      return false;
+    }
     SignalType signal;
     while (stream >> signal) {
       frames_.push_back(signal);
     }
+    return !frames_.empty();
   }
 
   SignalType next() {
-    auto signal = frames_[next_frame_];
+    if (frames_.empty()) {
+      return 0.0f;
+    }
+    const auto signal = frames_[next_frame_];
     next_frame_ = (next_frame_ + 1) % frames_.size();
     return signal;
   }
 
-  const std::vector<SignalType>& frames() { return frames_; }
+  bool empty() const { return frames_.empty(); }
+  const std::vector<SignalType>& frames() const { return frames_; }
 
  private:
   std::vector<SignalType> frames_;
-  int next_frame_ = 0;
+  std::size_t next_frame_ = 0;
 };
 
 #endif /* PLAYBACK_H */

@@ -3,6 +3,11 @@
   margin-bottom: 5px;
 }
 
-.knob button,input {
+.knob {
+  margin-bottom: 6px;
+}
+
+.knob button,
+.knob input {
   margin-left: 5px;
 }

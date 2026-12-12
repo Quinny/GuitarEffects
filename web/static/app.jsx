@@ -1,21 +1,36 @@
-// A pedal which is available to be added an as active pedal.
+function postAction(url) {
+  return fetch(url, { method: 'POST' }).catch((err) => {
+    console.error('Request failed:', url, err);
+  });
+}
+
+function fetchJson(url) {
+  return fetch(url).then((res) => {
+    if (!res.ok) {
+      throw new Error('HTTP ' + res.status);
+    }
+    return res.json();
+  });
+}
+
+// A pedal which is available to be added as an active pedal.
 class AvailablePedal extends React.Component {
   constructor(props) {
     super(props);
+    this.add = this.add.bind(this);
   }
 
   // Add this pedal to the active pedal list.
   add() {
-    $.get("/add_pedal/" + this.props.name);
+    postAction('/add_pedal/' + encodeURIComponent(this.props.name));
   }
 
   render() {
     return (
-      <button class="btn btn-primary btn-small"
-              onClick={this.add.bind(this)}>
+      <button className="btn btn-primary btn-sm" onClick={this.add}>
         {this.props.name}
       </button>
-    )
+    );
   }
 }
 
@@ -24,46 +39,61 @@ class AvailablePedalList extends React.Component {
   constructor(props) {
     super(props);
     this.state = {
-      "pedals": [],
-      "temp": 0
+      pedals: [],
+      temp: 0
     };
+    this.queryTemp = this.queryTemp.bind(this);
+    this.tempTimer = null;
+    this.isMountedFlag = false;
   }
 
   // Fetch the list of available pedals from the server.
   componentDidMount() {
-    $.get("/available_pedals")
-      .done((pedals) => {
-        this.setState({
-          "pedals": pedals.sort(),
-        });
-      });
-
+    this.isMountedFlag = true;
+    fetchJson('/available_pedals')
+      .then((pedals) => {
+        if (this.isMountedFlag) {
+          this.setState({ pedals: pedals.slice().sort() });
+        }
+      })
+      .catch((err) => console.error(err));
 
     this.queryTemp();
-    setInterval(this.queryTemp.bind(this), 10000);
+    this.tempTimer = setInterval(this.queryTemp, 10000);
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+    if (this.tempTimer) {
+      clearInterval(this.tempTimer);
+      this.tempTimer = null;
+    }
   }
 
   // Query the core temperature of the device.
   queryTemp() {
-    $.get("/temp").done(response => {
-      this.setState({'temp': response.temp});
-    });
+    fetchJson('/temp')
+      .then((response) => {
+        if (this.isMountedFlag) {
+          this.setState({ temp: response.temp });
+        }
+      })
+      .catch((err) => console.error(err));
   }
 
-
   render() {
-    const availablePedals = this.state.pedals.map((pedal) => {
-      return (<AvailablePedal name={pedal} />)
-    });
+    const availablePedals = this.state.pedals.map((pedal) => (
+      <AvailablePedal key={pedal} name={pedal} />
+    ));
 
     return (
-      <div class="available-pedal-list" align="center">
+      <div className="available-pedal-list" align="center">
         {availablePedals}
-        <button class="btn btn-secondary btn-small">
+        <button className="btn btn-secondary btn-sm" type="button">
           {this.state.temp} °C
         </button>
       </div>
-    )
+    );
   }
 }
 
@@ -71,42 +101,126 @@ class AvailablePedalList extends React.Component {
 class Knob extends React.Component {
   constructor(props) {
     super(props);
+    this.state = {
+      draftValue: String(props.value),
+      isEditing: false
+    };
+    this.debounceTimer = null;
+    this.onChange = this.onChange.bind(this);
+    this.onFocus = this.onFocus.bind(this);
+    this.onBlur = this.onBlur.bind(this);
+    this.onKeyDown = this.onKeyDown.bind(this);
+  }
+
+  componentWillReceiveProps(nextProps) {
+    if (!this.state.isEditing && nextProps.value !== this.props.value) {
+      this.setState({ draftValue: String(nextProps.value) });
+    }
+  }
+
+  componentWillUnmount() {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+    }
+  }
+
+  sendKnobUpdate(numericValue) {
+    if (!Number.isFinite(numericValue)) {
+      return;
+    }
+    const params = new URLSearchParams({
+      name: this.props.name,
+      value: String(numericValue)
+    });
+    postAction('/adjust_knob/' + this.props.pedalIndex + '?' + params.toString());
   }
 
   tweak(sign) {
-    const knobUpdate = {
-      'name': this.props.name,
-      'value': this.props.value + (sign * this.props.tweakAmount),
-    };
-    $.get('/adjust_knob/' + this.props.pedalIndex, knobUpdate);
+    const next = Number(
+      (this.props.value + sign * this.props.tweakAmount).toFixed(4)
+    );
+    this.setState({ draftValue: String(next) });
+    this.sendKnobUpdate(next);
   }
 
-  // Send the knob update to the server.
-  onChange(event) {
-    const knobUpdate = {
-      'name': this.props.name,
-      'value': event.target.value,
-    };
+  onFocus() {
+    this.setState({
+      isEditing: true,
+      draftValue: String(this.props.value)
+    });
+  }
 
-    $.get('/adjust_knob/' + this.props.pedalIndex, knobUpdate);
+  onBlur() {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    const parsed = parseFloat(this.state.draftValue);
+    if (Number.isFinite(parsed)) {
+      this.sendKnobUpdate(parsed);
+      this.setState({ isEditing: false, draftValue: String(parsed) });
+    } else {
+      this.setState({
+        isEditing: false,
+        draftValue: String(this.props.value)
+      });
+    }
+  }
+
+  onKeyDown(event) {
+    if (event.key === 'Enter') {
+      event.target.blur();
+    }
+  }
+
+  // Debounce valid numeric updates while allowing intermediate edits like "0.".
+  onChange(event) {
+    const raw = event.target.value;
+    this.setState({ draftValue: raw });
+
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+    }
+    const trimmed = raw.trim();
+    if (trimmed !== '' && !trimmed.endsWith('.')) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        this.debounceTimer = setTimeout(() => {
+          this.sendKnobUpdate(parsed);
+        }, 150);
+      }
+    }
   }
 
   render() {
-    return (
-      <div class="knob">
-        {this.props.name}
+    const displayValue = this.state.isEditing
+      ? this.state.draftValue
+      : this.props.value;
 
-        <button class="btn btn-primary btn-small"
-                onClick={this.tweak.bind(this, -1)}>
+    return (
+      <div className="knob">
+        {this.props.name}
+        <button
+          className="btn btn-primary btn-sm"
+          type="button"
+          onClick={this.tweak.bind(this, -1)}>
           -
         </button>
-        <input value={this.props.value} onChange={this.onChange.bind(this)} />
-        <button class="btn btn-primary btn-small"
-                onClick={this.tweak.bind(this, 1)}>
+        <input
+          value={displayValue}
+          onFocus={this.onFocus}
+          onBlur={this.onBlur}
+          onKeyDown={this.onKeyDown}
+          onChange={this.onChange}
+        />
+        <button
+          className="btn btn-primary btn-sm"
+          type="button"
+          onClick={this.tweak.bind(this, 1)}>
           +
         </button>
       </div>
-    )
+    );
   }
 }
 
@@ -115,55 +229,59 @@ class Knob extends React.Component {
 class ActivePedal extends React.Component {
   constructor(props) {
     super(props);
+    this.remove = this.remove.bind(this);
+    this.push = this.push.bind(this);
   }
 
   // Remove this pedal from the board.
   remove() {
-    $.get('/remove_pedal/' + this.props.index);
+    postAction('/remove_pedal/' + this.props.index);
   }
 
   // Push the button on this pedal.
   push() {
-    $.get('/push_button/' + this.props.index);
+    postAction('/push_button/' + this.props.index);
   }
 
   render() {
-    const knobs = this.props.knobs.map((knob) => {
-      return (
-          <Knob
-            name={knob.name}
-            value={knob.value}
-            tweakAmount={knob.tweak_amount}
-            pedalIndex={this.props.index} />
-      )
-    });
+    const knobs = this.props.knobs.map((knob) => (
+      <Knob
+        key={knob.name}
+        name={knob.name}
+        value={knob.value}
+        tweakAmount={knob.tweak_amount}
+        pedalIndex={this.props.index}
+      />
+    ));
 
     return (
-      <div class="active-pedal">
-        <h4 class="card-title">
+      <div className="active-pedal">
+        <h4 className="card-title">
           {this.props.name}
-          {this.props.summary &&
-            <h6 className="d-inline-block card-subtitle text-muted float-right margin-top">
+          {this.props.summary && (
+            <span className="h6 d-inline-block card-subtitle text-muted float-right margin-top">
               #{this.props.index}
-            </h6>}
+            </span>
+          )}
         </h4>
 
         {!this.props.summary && knobs}
         <br />
         <button
-          class="btn btn-small btn-secondary"
-          onClick={this.push.bind(this)}>
+          className="btn btn-sm btn-secondary"
+          type="button"
+          onClick={this.push}>
           {this.props.state}
         </button>
         &nbsp;
-
         <button
-          class="btn btn-danger btn-small"
-          onClick={this.remove.bind(this)} >
+          className="btn btn-danger btn-sm"
+          type="button"
+          onClick={this.remove}>
           Remove
         </button>
       </div>
-    )
+    );
   }
 }
 
@@ -172,69 +290,111 @@ class PedalBoard extends React.Component {
   constructor(props) {
     super(props);
     this.state = {
-      'pedals': []
+      pedals: []
     };
+    this.socket = null;
+    this.reconnectTimer = null;
+    this.reconnectDelayMs = 500;
+    this.isMountedFlag = false;
+    this.connectWebSocket = this.connectWebSocket.bind(this);
+    this.refresh = this.refresh.bind(this);
   }
 
   componentDidMount() {
-    var sock = new WebSocket("ws://" + window.location.host + "/updates");
-    sock.onmessage = e => {
-      this.refresh();
-    }
+    this.isMountedFlag = true;
+    this.connectWebSocket();
     this.refresh();
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      this.socket.onclose = null;
+      this.socket.close();
+      this.socket = null;
+    }
+  }
+
+  connectWebSocket() {
+    if (!this.isMountedFlag) {
+      return;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const sock = new WebSocket(proto + window.location.host + '/updates');
+    this.socket = sock;
+
+    sock.onopen = () => {
+      this.reconnectDelayMs = 500;
+    };
+    sock.onmessage = () => {
+      this.refresh();
+    };
+    sock.onclose = () => {
+      if (!this.isMountedFlag) {
+        return;
+      }
+      const delay = this.reconnectDelayMs;
+      this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 5000);
+      this.reconnectTimer = setTimeout(this.connectWebSocket, delay);
+    };
+    sock.onerror = () => {
+      sock.close();
+    };
   }
 
   // Refetch the active pedals from the server.
   refresh() {
-    $.get('/active_pedals').done(response => {
-      this.setState({
-        'pedals': response.pedals
-      });
-    });
+    fetchJson('/active_pedals')
+      .then((response) => {
+        if (this.isMountedFlag) {
+          this.setState({ pedals: response.pedals || [] });
+        }
+      })
+      .catch((err) => console.error(err));
   }
 
   render() {
-    var fullView = this.state.pedals.map((pedal, index) => {
-      return (
-          <div className="row">
-            <div className="col-md-8 offset-md-2 col-xs-12">
-              <div className="card">
-                <div className="card-block">
-                  <ActivePedal
-                     name={pedal.name}
-                     state={pedal.state}
-                     knobs={pedal.knobs}
-                     index={index}
-                     summary={false} />
-                </div>
-              </div>
+    const fullView = this.state.pedals.map((pedal, index) => (
+      <div className="row mb-3" key={'full-' + index + '-' + pedal.name}>
+        <div className="col-md-8 offset-md-2 col-12">
+          <div className="card">
+            <div className="card-body">
+              <ActivePedal
+                name={pedal.name}
+                state={pedal.state}
+                knobs={pedal.knobs}
+                index={index}
+                summary={false}
+              />
             </div>
           </div>
-      )
-    });
+        </div>
+      </div>
+    ));
 
-    var summaryView = this.state.pedals.map((pedal, index) => {
-      return (
-          <div className="col-xs-2">
-            <div className="card">
-              <div className="card-block">
-                <ActivePedal
-                   name={pedal.name}
-                   state={pedal.state}
-                   knobs={pedal.knobs}
-                   index={index}
-                   summary={true} />
-              </div>
-            </div>
+    const summaryView = this.state.pedals.map((pedal, index) => (
+      <div className="col-auto mb-3" key={'summary-' + index + '-' + pedal.name}>
+        <div className="card">
+          <div className="card-body">
+            <ActivePedal
+              name={pedal.name}
+              state={pedal.state}
+              knobs={pedal.knobs}
+              index={index}
+              summary={true}
+            />
           </div>
-      )
-    });
+        </div>
+      </div>
+    ));
 
     return (
       <div>
-        <div className="row justify-content-md-center">
-          {summaryView}
-        </div>
+        <div className="row justify-content-md-center">{summaryView}</div>
         {fullView}
       </div>
     );
@@ -242,10 +402,6 @@ class PedalBoard extends React.Component {
 }
 
 class App extends React.Component {
-  constructor(props) {
-    super(props);
-  }
-
   render() {
     return (
       <div>
@@ -253,15 +409,17 @@ class App extends React.Component {
         <hr />
         <PedalBoard />
       </div>
-    )
+    );
   }
 }
 
-// Fetch the feed from the API and render it.
-$(document).ready(() => {
-  ReactDOM.render(
-      <App />,
-      document.getElementById('pedalboard')
-  );
-});
+function mountApp() {
+  ReactDOM.render(<App />, document.getElementById('pedalboard'));
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountApp);
+} else {
+  mountApp();
+}
 

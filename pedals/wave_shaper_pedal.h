@@ -1,6 +1,9 @@
 #ifndef WAVE_SHAPER_PEDAL_H
 #define WAVE_SHAPER_PEDAL_H
 
+#include <algorithm>
+#include <cmath>
+
 #include "fx/wave_shaper.h"
 #include "pedal.h"
 #include "signal_type.h"
@@ -10,11 +13,17 @@ class WaveShaperPedal : public Pedal {
  public:
   virtual std::string GetName() = 0;
 
-  // The curve functon which will be used for the basis of shaping.
+  // The curve function which will be used for the basis of shaping.
   virtual SignalType Curve(SignalType x) = 0;
 
   SignalType Transform(SignalType input) override {
     return wave_shaper_(input);
+  }
+
+  void TransformBlock(SignalType* buffer, unsigned int num_frames) override {
+    for (unsigned int i = 0; i < num_frames; ++i) {
+      buffer[i] = wave_shaper_(buffer[i]);
+    }
   }
 
   PedalInfo Describe() override {
@@ -30,18 +39,21 @@ class WaveShaperPedal : public Pedal {
                   .tweak_amount = 0.1},
         PedalKnob{.name = "period_multiplier",
                   .value = period_multiplier_,
-                  .tweak_amount = 0.1},
+                  .tweak_amount = 0.5},
     };
     return info;
   }
 
   void AdjustKnob(const PedalKnob& pedal_knob) override {
+    if (!std::isfinite(pedal_knob.value)) {
+      return;
+    }
     if (pedal_knob.name == "curve_points") {
-      curve_points_ = static_cast<int>(pedal_knob.value);
+      curve_points_ = std::clamp(static_cast<int>(pedal_knob.value), 16, 65536);
     } else if (pedal_knob.name == "amplitude_multiplier") {
-      amplitude_multiplier_ = pedal_knob.value;
+      amplitude_multiplier_ = std::clamp(pedal_knob.value, 0.0, 2.0);
     } else if (pedal_knob.name == "period_multiplier") {
-      period_multiplier_ = pedal_knob.value;
+      period_multiplier_ = std::clamp(pedal_knob.value, 0.1, 100.0);
     }
 
     Update();
@@ -50,8 +62,9 @@ class WaveShaperPedal : public Pedal {
  protected:
   void Update() {
     wave_shaper_ = {[this](SignalType x) {
-                      return Curve(x * period_multiplier_) *
-                             amplitude_multiplier_;
+                      return static_cast<SignalType>(
+                          Curve(static_cast<SignalType>(x * period_multiplier_)) *
+                          amplitude_multiplier_);
                     },
                     curve_points_};
   }
@@ -59,7 +72,7 @@ class WaveShaperPedal : public Pedal {
  private:
   int curve_points_ = 4096;
   double amplitude_multiplier_ = 0.7;
-  double period_multiplier_ = 1;
+  double period_multiplier_ = 5.0;
   WaveShaper wave_shaper_{[](SignalType x) { return x; }, curve_points_};
 };
 

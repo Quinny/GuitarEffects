@@ -7,53 +7,114 @@
 #include "web/pedal_board.h"
 #include "web/serializers.h"
 
+#include <cmath>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <random>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 class StaticFileHandler {
 public:
-  StaticFileHandler(const std::string& directory) : directory_(directory) {}
+  StaticFileHandler(const std::string& directory)
+      : directory_(directory), cache_(std::make_shared<Cache>()) {}
 
   crow::response operator()(const std::string& filename) const {
-    // Protect against escaping the static file directory.
-    if (filename.find("..") != std::string::npos) {
+    if (!IsSafeFilename(filename)) {
       return crow::response(400);
     }
 
+    {
+      std::lock_guard<std::mutex> lock(cache_->mu);
+      const auto it = cache_->files.find(filename);
+      if (it != cache_->files.end()) {
+        crow::response res(it->second.body);
+        res.set_header("Content-Type", it->second.content_type);
+        res.set_header("Cache-Control", "no-cache");
+        return res;
+      }
+    }
+
     const auto file_path = directory_ + "/" + filename;
-    std::ifstream file_stream(file_path);
+    std::ifstream file_stream(file_path, std::ios::binary | std::ios::ate);
     if (!file_stream) {
       return crow::response(404);
     }
 
-    static constexpr int kReadFileBufferSize = 1024;
-    char read_buffer[kReadFileBufferSize];
+    const std::streamsize size = file_stream.tellg();
+    file_stream.seekg(0, std::ios::beg);
     std::string response_body;
-    while (file_stream) {
-      file_stream.read(read_buffer, kReadFileBufferSize);
-      std::copy(read_buffer, read_buffer + file_stream.gcount(),
-                std::back_inserter(response_body));
+    if (size > 0) {
+      response_body.resize(static_cast<std::size_t>(size));
+      if (!file_stream.read(&response_body[0], size)) {
+        return crow::response(500);
+      }
     }
 
-    return crow::response(std::move(response_body));
+    const std::string content_type = ContentTypeFor(filename);
+    {
+      std::lock_guard<std::mutex> lock(cache_->mu);
+      cache_->files.emplace(filename, CachedFile{response_body, content_type});
+    }
+
+    crow::response res(std::move(response_body));
+    res.set_header("Content-Type", content_type);
+    res.set_header("Cache-Control", "no-cache");
+    return res;
   }
 
 private:
+  struct CachedFile {
+    std::string body;
+    std::string content_type;
+  };
+
+  struct Cache {
+    std::mutex mu;
+    std::unordered_map<std::string, CachedFile> files;
+  };
+
+  static bool IsSafeFilename(const std::string& filename) {
+    return !filename.empty() &&
+           filename.find("..") == std::string::npos &&
+           filename.find('/') == std::string::npos &&
+           filename.find('\\') == std::string::npos &&
+           filename.find('%') == std::string::npos;
+  }
+
+  static std::string ContentTypeFor(const std::string& filename) {
+    const auto dot = filename.rfind('.');
+    if (dot == std::string::npos) {
+      return "application/octet-stream";
+    }
+    const std::string ext = filename.substr(dot);
+    if (ext == ".html") {
+      return "text/html; charset=utf-8";
+    }
+    if (ext == ".css") {
+      return "text/css; charset=utf-8";
+    }
+    if (ext == ".js" || ext == ".jsx") {
+      return "application/javascript; charset=utf-8";
+    }
+    if (ext == ".json") {
+      return "application/json; charset=utf-8";
+    }
+    return "application/octet-stream";
+  }
+
   std::string directory_;
+  std::shared_ptr<Cache> cache_;
 };
 
 class AvailablePedalHandler {
 public:
   crow::response operator()() const {
-    const auto registered_pedals =
-        PedalRegistry::GetInstance().GetRegisteredPedals();
-    std::vector<std::string> pedal_names;
-    for (const auto& pedal_info : registered_pedals) {
-      pedal_names.push_back(pedal_info.name);
-    }
+    const auto pedal_names =
+        PedalRegistry::GetInstance().GetRegisteredPedalNames();
 
     crow::json::wvalue response;
     response = pedal_names;
@@ -69,6 +130,7 @@ public:
   crow::response operator()() const {
     std::vector<crow::json::wvalue> active_pedals;
     auto pedals = pedal_board_->GetPedals();
+    active_pedals.reserve(pedals.size());
     for (const auto& pedal : pedals) {
       active_pedals.push_back(SerializePedalInfo(pedal));
     }
@@ -97,7 +159,10 @@ public:
   void OnUpdate() {
     std::lock_guard<std::mutex> lock(mu_);
     for (auto* connection : connections_) {
-      connection->send_text("ping");
+      try {
+        connection->send_text("ping");
+      } catch (...) {
+      }
     }
   }
 
@@ -112,7 +177,9 @@ public:
       : pedal_board_(pedal_board), updates_(updates) {}
 
   crow::response operator()(int pedal_index) const {
-    pedal_board_->RemovePedal(pedal_index);
+    if (!pedal_board_->RemovePedal(pedal_index)) {
+      return crow::response(404);
+    }
     updates_->OnUpdate();
     return crow::response(200);
   }
@@ -136,10 +203,24 @@ public:
       return crow::response(400);
     }
 
+    double parsed_value = 0.0;
+    try {
+      const std::string value_str(value_param);
+      std::size_t parsed_len = 0;
+      parsed_value = std::stod(value_str, &parsed_len);
+      if (parsed_len != value_str.size() || !std::isfinite(parsed_value)) {
+        return crow::response(400);
+      }
+    } catch (const std::exception&) {
+      return crow::response(400);
+    }
+
     PedalKnob knob;
     knob.name = name_param;
-    knob.value = std::stod(value_param);
-    pedal_board_->AdjustKnob(pedal_index, knob);
+    knob.value = parsed_value;
+    if (!pedal_board_->AdjustKnob(pedal_index, knob)) {
+      return crow::response(404);
+    }
     updates_->OnUpdate();
     return crow::response(200);
   }
@@ -155,7 +236,9 @@ public:
       : pedal_board_(pedal_board), updates_(updates) {}
 
   crow::response operator()(int pedal_index) const {
-    pedal_board_->Push(pedal_index);
+    if (!pedal_board_->Push(pedal_index)) {
+      return crow::response(404);
+    }
     updates_->OnUpdate();
     return crow::response(200);
   }
@@ -199,9 +282,11 @@ public:
     if (temp_file_stream) {
       double milli_degrees;
       temp_file_stream >> milli_degrees;
-      temp_celcius = milli_degrees / 1000.0;
+      temp_celcius = static_cast<int>(milli_degrees / 1000.0);
     } else {
-      temp_celcius = (rand() % 10) + 50;
+      thread_local std::mt19937 rng{std::random_device{}()};
+      std::uniform_int_distribution<int> dist(50, 59);
+      temp_celcius = dist(rng);
     }
 
     crow::json::wvalue response;

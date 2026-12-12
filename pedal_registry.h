@@ -4,9 +4,11 @@
 #include "pedal.h"
 
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
-#include <unordered_map>
+#include <vector>
 
 // A registry which holds factory functions for creating different types of
 // pedals. Pedals should self-register themselves with the register using the
@@ -34,23 +36,36 @@ class PedalRegistry {
 
   // Returns the factory associated with the provided pedal or null if it
   // doesn't exist.
-  const PedalFactoryFn* GetPedalFactoryOrNull(const std::string& pedal_name) {
+  const PedalFactoryFn* GetPedalFactoryOrNull(const std::string& pedal_name) const {
     auto factory_it = pedal_factories_.find(pedal_name);
     return factory_it == pedal_factories_.end() ? nullptr : &factory_it->second;
   }
 
-  std::vector<PedalInfo> GetRegisteredPedals() {
-    std::vector<PedalInfo> registered_pedals;
-    for (const auto& pedals : pedal_factories_) {
-      const auto& factory = pedals.second;
-      registered_pedals.push_back(factory()->Describe());
+  // Returns registered pedal names in sorted order without instantiating pedals.
+  std::vector<std::string> GetRegisteredPedalNames() const {
+    std::vector<std::string> names;
+    names.reserve(pedal_factories_.size());
+    for (const auto& entry : pedal_factories_) {
+      names.push_back(entry.first);
     }
-    return registered_pedals;
+    return names;
+  }
+
+  std::vector<PedalInfo> GetRegisteredPedals() {
+    std::call_once(cache_once_, [this]() {
+      cached_pedals_.reserve(pedal_factories_.size());
+      for (const auto& entry : pedal_factories_) {
+        cached_pedals_.push_back(entry.second()->Describe());
+      }
+    });
+    return cached_pedals_;
   }
 
  private:
   PedalRegistry() = default;
-  std::unordered_map<std::string, PedalFactoryFn> pedal_factories_;
+  std::map<std::string, PedalFactoryFn> pedal_factories_;
+  std::once_flag cache_once_;
+  std::vector<PedalInfo> cached_pedals_;
 };
 
 // Generates a random variable name. This is used to prevent collisions between

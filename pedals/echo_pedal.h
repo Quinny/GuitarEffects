@@ -1,7 +1,10 @@
 #ifndef ECHO_PEDAL_H
 #define ECHO_PEDAL_H
 
-#include <iostream>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "pedal.h"
@@ -13,18 +16,28 @@
 //
 // The difference between echo and delay is that echo propagates the previous
 // signal back into the buffer instead of overwriting with the input.
-class EchoPedal : public Pedal {
+class EchoPedal : public PedalBase<EchoPedal> {
  public:
   EchoPedal(double echo_seconds, double decay_factor)
-      : echo_seconds_(echo_seconds),
-        decay_factor_(decay_factor),
-        echo_buffer_(44100 * echo_seconds_, 0) {}
+      : echo_seconds_(std::clamp(echo_seconds, 0.001, 5.0)),
+        decay_factor_(std::clamp(decay_factor, 1.05, 20.0)) {
+    RebuildBuffer();
+  }
 
   SignalType Transform(SignalType signal) override {
+    const SignalType prev = echo_buffer_[echo_index_];
     echo_buffer_[echo_index_] =
-        (echo_buffer_[echo_index_] + signal) / decay_factor_;
+        static_cast<SignalType>((prev + signal) / decay_factor_);
     echo_index_ = (echo_index_ + 1) % echo_buffer_.size();
     return signal + echo_buffer_[echo_index_];
+  }
+
+  void SetSampleRate(std::uint32_t sample_rate) override {
+    if (sample_rate == 0 || sample_rate == sample_rate_) {
+      return;
+    }
+    sample_rate_ = sample_rate;
+    RebuildBuffer();
   }
 
   PedalInfo Describe() override {
@@ -42,20 +55,28 @@ class EchoPedal : public Pedal {
   }
 
   void AdjustKnob(const PedalKnob& pedal_knob) override {
-    if (pedal_knob.name == "echo_seconds") {
-      echo_seconds_ = pedal_knob.value;
-    } else if (pedal_knob.name == "decay_factor") {
-      decay_factor_ = pedal_knob.value;
+    if (!std::isfinite(pedal_knob.value)) {
+      return;
     }
-
-    echo_index_ = 0;
-    echo_buffer_ = std::vector<SignalType>(44100 * echo_seconds_, 0);
+    if (pedal_knob.name == "echo_seconds") {
+      echo_seconds_ = std::clamp(pedal_knob.value, 0.001, 5.0);
+      RebuildBuffer();
+    } else if (pedal_knob.name == "decay_factor") {
+      decay_factor_ = std::clamp(pedal_knob.value, 1.05, 20.0);
+    }
   }
 
  private:
+  void RebuildBuffer() {
+    const std::size_t size = std::max<std::size_t>(
+        1, static_cast<std::size_t>(echo_seconds_ * sample_rate_));
+    echo_index_ = 0;
+    echo_buffer_.assign(size, 0.0f);
+  }
+
   double echo_seconds_;
   double decay_factor_;
-  int echo_index_ = 0;
+  std::size_t echo_index_ = 0;
   std::vector<SignalType> echo_buffer_;
 };
 

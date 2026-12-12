@@ -1,7 +1,8 @@
-#include <cmath>
+#include <iostream>
+#include <memory>
+#include <vector>
 #include "matplotlib-cpp/matplotlibcpp.h"
 #include "pedals/all_pedals.h"
-#include "pedals/fuzz_pedal.h"
 #include "playback.h"
 
 // Apply the pedal to each of the frames and add an offset to split up the
@@ -9,6 +10,7 @@
 std::vector<SignalType> ApplyPedal(const std::vector<SignalType>& frames,
                                    Pedal& pedal, int offset) {
   std::vector<SignalType> output;
+  output.reserve(frames.size());
   for (const auto& frame : frames) {
     output.push_back(pedal.Transform(frame) + offset);
   }
@@ -18,9 +20,15 @@ std::vector<SignalType> ApplyPedal(const std::vector<SignalType>& frames,
 int main() {
   // Load the recording and pre-seed the x-axis with each frame number.
   Playback pb("recording");
+  if (pb.empty()) {
+    std::cerr << "Failed to load recording (missing or empty)" << std::endl;
+    return 1;
+  }
+
   std::vector<SignalType> xs;
-  for (int i = 0; i < pb.frames().size(); ++i) {
-    xs.push_back(i);
+  xs.reserve(pb.frames().size());
+  for (std::size_t i = 0; i < pb.frames().size(); ++i) {
+    xs.push_back(static_cast<SignalType>(i));
   }
 
   // Add a bunch of pedals to compare the signals between.
