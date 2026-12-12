@@ -525,6 +525,321 @@ class PedalBoard extends React.Component {
   }
 }
 
+// Collapsible HTML5 Canvas oscilloscope connected to `/ws/signal`.
+// Connects and subscribes ONLY when expanded and `document.visibilityState === "visible"`.
+class SignalVisualizer extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      open: false,
+      connected: false
+    };
+    this.ringSize = 2048;
+    this.displaySize = 1024;
+    this.ring = new Float32Array(this.ringSize);
+    this.writePos = 0;
+    this.dirty = true;
+    this.socket = null;
+    this.subscribed = false;
+    this.rafId = null;
+    this.reconnectTimer = null;
+    this.reconnectDelayMs = 500;
+    this.canvas = null;
+    this.isMountedFlag = false;
+
+    this.toggleOpen = this.toggleOpen.bind(this);
+    this.onVisibilityChange = this.onVisibilityChange.bind(this);
+    this.renderFrame = this.renderFrame.bind(this);
+    this.setCanvasRef = this.setCanvasRef.bind(this);
+  }
+
+  componentDidMount() {
+    this.isMountedFlag = true;
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.syncStreamState();
+  }
+
+  componentDidUpdate() {
+    this.syncStreamState();
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.stopAnimation();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      if (this.socket.readyState === WebSocket.OPEN && this.subscribed) {
+        try {
+          this.socket.send(JSON.stringify({ action: 'unsubscribe' }));
+        } catch (e) {}
+      }
+      this.subscribed = false;
+      this.socket.onclose = null;
+      this.socket.onmessage = null;
+      this.socket.close();
+      this.socket = null;
+    }
+  }
+
+  isEffectiveVisible() {
+    return (
+      this.isMountedFlag &&
+      this.state.open &&
+      document.visibilityState === 'visible'
+    );
+  }
+
+  toggleOpen() {
+    this.setState((prev) => ({ open: !prev.open }));
+  }
+
+  onVisibilityChange() {
+    this.syncStreamState();
+  }
+
+  setCanvasRef(el) {
+    this.canvas = el;
+    if (el) {
+      this.dirty = true;
+    }
+  }
+
+  ensureSocket() {
+    if (
+      this.socket &&
+      (this.socket.readyState === WebSocket.OPEN ||
+        this.socket.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const sock = new WebSocket(proto + window.location.host + '/ws/signal');
+    sock.binaryType = 'arraybuffer';
+    this.socket = sock;
+
+    sock.onopen = () => {
+      this.reconnectDelayMs = 500;
+      if (this.isMountedFlag) {
+        this.setState({ connected: true });
+      }
+      if (this.isEffectiveVisible()) {
+        this.sendSubscribe();
+      }
+    };
+
+    sock.onmessage = (event) => {
+      if (
+        !this.isEffectiveVisible() ||
+        !(event.data instanceof ArrayBuffer) ||
+        event.data.byteLength < 4
+      ) {
+        return;
+      }
+      const incoming = new Float32Array(event.data);
+      const n = incoming.length;
+      if (n >= this.ringSize) {
+        this.ring.set(incoming.subarray(n - this.ringSize));
+        this.writePos = 0;
+      } else {
+        const firstChunk = Math.min(n, this.ringSize - this.writePos);
+        this.ring.set(incoming.subarray(0, firstChunk), this.writePos);
+        if (n > firstChunk) {
+          this.ring.set(incoming.subarray(firstChunk), 0);
+        }
+        this.writePos = (this.writePos + n) % this.ringSize;
+      }
+      this.dirty = true;
+    };
+
+    sock.onclose = () => {
+      this.subscribed = false;
+      this.socket = null;
+      if (this.isMountedFlag) {
+        this.setState({ connected: false });
+      }
+      if (this.isEffectiveVisible()) {
+        const delay = this.reconnectDelayMs;
+        this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 5000);
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.syncStreamState();
+        }, delay);
+      }
+    };
+
+    sock.onerror = () => {
+      sock.close();
+    };
+  }
+
+  sendSubscribe() {
+    if (
+      this.socket &&
+      this.socket.readyState === WebSocket.OPEN &&
+      !this.subscribed
+    ) {
+      this.socket.send(JSON.stringify({ action: 'subscribe' }));
+      this.subscribed = true;
+      this.dirty = true;
+    }
+  }
+
+  sendUnsubscribe() {
+    if (
+      this.socket &&
+      this.socket.readyState === WebSocket.OPEN &&
+      this.subscribed
+    ) {
+      try {
+        this.socket.send(JSON.stringify({ action: 'unsubscribe' }));
+      } catch (e) {}
+    }
+    this.subscribed = false;
+  }
+
+  startAnimation() {
+    if (this.rafId === null) {
+      this.dirty = true;
+      this.rafId = window.requestAnimationFrame(this.renderFrame);
+    }
+  }
+
+  stopAnimation() {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  syncStreamState() {
+    if (this.isEffectiveVisible()) {
+      this.ensureSocket();
+      this.sendSubscribe();
+      this.startAnimation();
+    } else {
+      this.stopAnimation();
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.sendUnsubscribe();
+    }
+  }
+
+  renderFrame() {
+    if (!this.isEffectiveVisible()) {
+      this.rafId = null;
+      return;
+    }
+    if (this.dirty && this.canvas) {
+      this.drawWaveform();
+      this.dirty = false;
+    }
+    this.rafId = window.requestAnimationFrame(this.renderFrame);
+  }
+
+  drawWaveform() {
+    const canvas = this.canvas;
+    const dpr = window.devicePixelRatio || 1;
+    const cssWidth = canvas.clientWidth || 640;
+    const cssHeight = canvas.clientHeight || 160;
+    const targetW = Math.floor(cssWidth * dpr);
+    const targetH = Math.floor(cssHeight * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    const midY = h * 0.5;
+
+    ctx.fillStyle = '#11161d';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle reference grid lines at 0 and +/- 0.5 amplitude.
+    ctx.strokeStyle = '#26303d';
+    ctx.lineWidth = Math.max(1, dpr);
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.moveTo(0, h * 0.25);
+    ctx.lineTo(w, h * 0.25);
+    ctx.moveTo(0, h * 0.75);
+    ctx.lineTo(w, h * 0.75);
+    ctx.stroke();
+
+    // Find a rising-edge zero-crossing trigger in the older half of the ring
+    // buffer so periodic guitar waveforms appear steady on screen.
+    const ringSize = this.ringSize;
+    const displayLen = this.displaySize;
+    const searchStart = this.writePos;
+    let triggerOffset = ringSize - displayLen;
+    for (let i = 1; i < ringSize - displayLen; ++i) {
+      const prev = this.ring[(searchStart + i - 1) % ringSize];
+      const curr = this.ring[(searchStart + i) % ringSize];
+      if (prev <= 0.0 && curr > 0.0) {
+        triggerOffset = i;
+        break;
+      }
+    }
+
+    ctx.strokeStyle = '#00bc8c';
+    ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
+    ctx.beginPath();
+    const scaleX = w / (displayLen - 1);
+    const scaleY = h * 0.45;
+    for (let i = 0; i < displayLen; ++i) {
+      const sample = this.ring[(searchStart + triggerOffset + i) % ringSize];
+      const x = i * scaleX;
+      const y = midY - sample * scaleY;
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+  }
+
+  render() {
+    return (
+      <div className="signal-visualizer mb-3">
+        <div className="text-center mb-2">
+          <button
+            type="button"
+            className="btn btn-outline-info btn-sm"
+            onClick={this.toggleOpen}>
+            {this.state.open
+              ? 'Hide Signal Visualizer'
+              : 'Show Signal Visualizer'}
+          </button>
+        </div>
+        {this.state.open && (
+          <div className="row">
+            <div className="col-md-8 offset-md-2 col-12">
+              <div className="card">
+                <div className="card-body p-2">
+                  <canvas
+                    ref={this.setCanvasRef}
+                    className="signal-canvas"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+}
+
 class App extends React.Component {
   constructor(props) {
     super(props);
@@ -589,6 +904,7 @@ class App extends React.Component {
     return (
       <div>
         <DeviceSelector refreshToken={this.state.refreshToken} />
+        <SignalVisualizer />
         <AvailablePedalList />
         <hr />
         <PedalBoard refreshToken={this.state.refreshToken} />

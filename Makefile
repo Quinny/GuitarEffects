@@ -23,8 +23,6 @@ ifeq ($(UNAME), Linux)
 	COMPILE_FLAGS += -Wno-psabi
 	# Linux and OSX spell RtAudio differently for some maddening reason.
 	COMPILE_FLAGS += -lrtaudio
-	# Linux and OSX link in SDL2 differently
-	COMPILE_FLAGS += $(shell sdl2-config --cflags --libs)
 endif
 ifeq ($(UNAME), Darwin)
 	COMPILE_FLAGS += -Wno-enum-constexpr-conversion -Wno-c99-designator \
@@ -32,15 +30,14 @@ ifeq ($(UNAME), Darwin)
 									 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
 	ifeq ($(ARCH), arm64)
 		COMPILE_FLAGS += -I/opt/homebrew/include -L/opt/homebrew/lib
-		COMPILE_FLAGS += $(shell sdl2-config --cflags --libs)
 		COMPILE_FLAGS += -D__MACOSX_CORE__ -framework CoreAudio -framework CoreFoundation
 		EXTRA_OBJS += bin/RtAudio.o
 	else
-		COMPILE_FLAGS += -lrtAudio -lsdl2
+		COMPILE_FLAGS += -lrtAudio
 	endif
 endif
 
-HEADERS = $(wildcard *.h fx/*.h pedals/*.h visualization/*.h web/*.h)
+HEADERS = $(wildcard *.h fx/*.h pedals/*.h web/*.h)
 
 all: makedir record server
 

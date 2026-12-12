@@ -7,6 +7,13 @@
   max-width: 300px;
 }
 
+.signal-canvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+  border-radius: 4px;
+}
+
 .knob {
   margin-bottom: 6px;
 }

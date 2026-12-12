@@ -2,8 +2,10 @@
 #define AUDIO_TRANSFORMER_H
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -17,6 +19,93 @@
 #include "rtaudio/RtAudio.h"
 #include "signal_type.h"
 
+// Fixed-size, lock-free single-producer single-consumer (SPSC) ring buffer used
+// to tap post-effects output audio from the real-time RtAudio callback for
+// WebSocket visualization with zero heap allocations or locks.
+template <std::size_t Capacity = 8192>
+class SignalTapBuffer {
+  static_assert((Capacity & (Capacity - 1)) == 0,
+                "SignalTapBuffer Capacity must be a power of two");
+
+public:
+  static constexpr std::size_t kCapacity = Capacity;
+
+  int subscriber_count() const noexcept {
+    return subscriber_count_.load(std::memory_order_relaxed);
+  }
+
+  void SetSubscriberCount(int count) noexcept {
+    subscriber_count_.store(std::max(0, count), std::memory_order_release);
+  }
+
+  // Producer (RtAudio callback thread only): push up to `count` samples without
+  // blocking or allocating. Excess samples are dropped if the consumer lags.
+  void PushBlock(const SignalType* samples, unsigned int count) noexcept {
+    if (!samples || count == 0) {
+      return;
+    }
+    const std::size_t head = head_.load(std::memory_order_relaxed);
+    const std::size_t tail = tail_.load(std::memory_order_acquire);
+    const std::size_t used = head - tail;
+    if (used >= Capacity) {
+      return;
+    }
+
+    const std::size_t to_write =
+        std::min<std::size_t>(count, Capacity - used);
+    const std::size_t start_idx = head & kMask;
+    const std::size_t first_chunk =
+        std::min<std::size_t>(to_write, Capacity - start_idx);
+    std::memcpy(&ring_[start_idx], samples, first_chunk * sizeof(SignalType));
+    if (to_write > first_chunk) {
+      std::memcpy(&ring_[0], samples + first_chunk,
+                  (to_write - first_chunk) * sizeof(SignalType));
+    }
+    head_.store(head + to_write, std::memory_order_release);
+  }
+
+  // Consumer (broadcaster thread only): drain all available samples into `dst`.
+  void Drain(std::vector<SignalType>* dst) {
+    dst->clear();
+    const std::size_t tail = tail_.load(std::memory_order_relaxed);
+    const std::size_t head = head_.load(std::memory_order_acquire);
+    std::size_t avail = head - tail;
+    if (avail == 0) {
+      return;
+    }
+    if (avail > Capacity) {
+      avail = Capacity;
+    }
+
+    dst->resize(avail);
+    const std::size_t start_idx = tail & kMask;
+    const std::size_t first_chunk =
+        std::min<std::size_t>(avail, Capacity - start_idx);
+    std::memcpy(dst->data(), &ring_[start_idx],
+                first_chunk * sizeof(SignalType));
+    if (avail > first_chunk) {
+      std::memcpy(dst->data() + first_chunk, &ring_[0],
+                  (avail - first_chunk) * sizeof(SignalType));
+    }
+    tail_.store(tail + avail, std::memory_order_release);
+  }
+
+  // Consumer (broadcaster thread only): advance tail to head so stale buffered
+  // samples are discarded when transitioning from 0 -> 1 subscribers.
+  void DiscardPending() noexcept {
+    const std::size_t head = head_.load(std::memory_order_acquire);
+    tail_.store(head, std::memory_order_release);
+  }
+
+private:
+  static constexpr std::size_t kMask = Capacity - 1;
+
+  std::atomic<int> subscriber_count_{0};
+  std::atomic<std::size_t> head_{0};
+  std::atomic<std::size_t> tail_{0};
+  std::array<SignalType, Capacity> ring_{};
+};
+
 namespace internal {
 
 // Settings required for reading and writing to the stream via the RtAudio
@@ -26,6 +115,7 @@ struct StreamSettings {
   int num_output_channels = 1;
   std::vector<SignalType> scratch_buffer;
   std::atomic<std::uint64_t> overflow_count{0};
+  SignalTapBuffer<8192> signal_tap;
 };
 
 inline SignalType clip(SignalType input) {
@@ -77,11 +167,16 @@ inline int callback(void* output_buffer, void* input_buffer,
     }
     stream_settings->transform_block_fn(scratch.data(), chunk);
 
+    const bool push_tap = stream_settings->signal_tap.subscriber_count() > 0;
     for (unsigned int frame = 0; frame < chunk; ++frame) {
       const SignalType sample = clip(scratch[frame]);
+      scratch[frame] = sample;
       for (int channel = 0; channel < num_output_channels; ++channel) {
         *output++ = sample;
       }
+    }
+    if (push_tap) {
+      stream_settings->signal_tap.PushBlock(scratch.data(), chunk);
     }
     offset += chunk;
   }
@@ -213,6 +308,10 @@ public:
 
   std::uint64_t OverflowCount() const {
     return stream_settings_.overflow_count.load(std::memory_order_relaxed);
+  }
+
+  SignalTapBuffer<8192>& signal_tap() noexcept {
+    return stream_settings_.signal_tap;
   }
 
   static void DumpDeviceInfo() {

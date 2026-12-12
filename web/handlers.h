@@ -9,7 +9,9 @@
 #include "web/pedal_board.h"
 #include "web/serializers.h"
 
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -17,6 +19,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -597,6 +600,158 @@ public:
 private:
   mutable AudioDeviceManager* device_manager_;
   mutable UpdatesHandler* updates_;
+};
+
+// Streams binary float32 audio signal frames over `/ws/signal` only to clients
+// that have explicitly sent `{"action":"subscribe"}`. Sleeps with zero CPU or
+// audio-tap overhead whenever there are zero active subscribers.
+class SignalStreamHandler {
+public:
+  explicit SignalStreamHandler(int broadcast_hz = 45)
+      : broadcast_hz_(std::max(1, broadcast_hz)) {}
+
+  ~SignalStreamHandler() { Stop(); }
+
+  void Start(SignalTapBuffer<8192>* tap) {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (worker_.joinable()) {
+        return;
+      }
+      tap_ = tap;
+      stopping_ = false;
+      UpdateSubscriberCountLocked();
+    }
+    worker_ = std::thread(&SignalStreamHandler::RunLoop, this);
+  }
+
+  void Stop() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      stopping_ = true;
+      subscribed_.clear();
+      UpdateSubscriberCountLocked();
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+  }
+
+  void OnOpen(crow::websocket::connection* conn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    connected_.insert(conn);
+  }
+
+  void OnClose(crow::websocket::connection* conn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    connected_.erase(conn);
+    if (subscribed_.erase(conn) > 0) {
+      UpdateSubscriberCountLocked();
+    }
+  }
+
+  void OnMessage(crow::websocket::connection* conn,
+                 const std::string& data,
+                 bool is_binary) {
+    if (is_binary) {
+      return;
+    }
+    const auto msg = crow::json::load(data);
+    if (!msg || !msg.has("action") ||
+        msg["action"].t() != crow::json::type::String) {
+      return;
+    }
+    const std::string action = msg["action"].s();
+
+    std::lock_guard<std::mutex> lock(mu_);
+    if (connected_.find(conn) == connected_.end()) {
+      return;
+    }
+    if (action == "subscribe") {
+      if (subscribed_.insert(conn).second) {
+        UpdateSubscriberCountLocked();
+        cv_.notify_one();
+      }
+    } else if (action == "unsubscribe") {
+      if (subscribed_.erase(conn) > 0) {
+        UpdateSubscriberCountLocked();
+      }
+    }
+  }
+
+private:
+  void UpdateSubscriberCountLocked() {
+    if (tap_) {
+      tap_->SetSubscriberCount(static_cast<int>(subscribed_.size()));
+    }
+  }
+
+  void RunLoop() {
+    std::vector<SignalType> samples;
+    samples.reserve(SignalTapBuffer<8192>::kCapacity);
+    std::string payload;
+    payload.reserve(SignalTapBuffer<8192>::kCapacity * sizeof(SignalType));
+
+    const auto tick_interval =
+        std::chrono::milliseconds(1000 / broadcast_hz_);
+    bool was_idle = true;
+
+    while (true) {
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        if (subscribed_.empty() && !stopping_) {
+          was_idle = true;
+          cv_.wait(lock, [this]() {
+            return stopping_ || !subscribed_.empty();
+          });
+        }
+        if (stopping_) {
+          break;
+        }
+        if (was_idle) {
+          if (tap_) {
+            tap_->DiscardPending();
+          }
+          was_idle = false;
+        }
+      }
+
+      {
+        std::unique_lock<std::mutex> lock(mu_);
+        if (cv_.wait_for(lock, tick_interval,
+                         [this]() { return stopping_; })) {
+          break;
+        }
+        if (subscribed_.empty() || !tap_) {
+          continue;
+        }
+
+        tap_->Drain(&samples);
+        if (samples.empty()) {
+          continue;
+        }
+
+        payload.assign(reinterpret_cast<const char*>(samples.data()),
+                       samples.size() * sizeof(SignalType));
+        for (auto* conn : subscribed_) {
+          try {
+            conn->send_binary(payload);
+          } catch (...) {
+          }
+        }
+      }
+    }
+  }
+
+  int broadcast_hz_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  SignalTapBuffer<8192>* tap_ = nullptr;
+  std::unordered_set<crow::websocket::connection*> connected_;
+  std::unordered_set<crow::websocket::connection*> subscribed_;
+  bool stopping_ = false;
+  std::thread worker_;
 };
 
 #endif /* HANDLERS_H */
