@@ -23,8 +23,6 @@ public:
 
   SignalType Transform(SignalType signal) override {
     const std::size_t buf_size = delay_buffer_.size();
-    delay_buffer_[delay_index_] = signal;
-    delay_index_ = (delay_index_ + 1) % buf_size;
 
     const double max_offset = static_cast<double>(buf_size) - 1.0001;
     const double read_offset =
@@ -41,6 +39,10 @@ public:
     const double frac = delayed_pos - std::floor(delayed_pos);
     const double delayed_sample =
         delay_buffer_[idx1] * (1.0 - frac) + delay_buffer_[idx2] * frac;
+
+    delay_buffer_[delay_index_] =
+        static_cast<SignalType>(signal + delayed_sample * feedback_);
+    delay_index_ = (delay_index_ + 1) % buf_size;
 
     return static_cast<SignalType>(signal + (delayed_sample * delay_blend_));
   }
@@ -62,13 +64,14 @@ public:
             .name = "seconds", .value = delay_seconds_, .tweak_amount = 0.1},
         PedalKnob{
             .name = "delay_blend", .value = delay_blend_, .tweak_amount = 0.1},
-        PedalKnob{.name = "rate", .value = rate_, .tweak_amount = 0.5},
+        PedalKnob{.name = "feedback", .value = feedback_, .tweak_amount = 0.1},
+        PedalKnob{.name = "rate", .value = rate_, .tweak_amount = 0.1},
         PedalKnob{.name = "delay_start_seconds",
                   .value = delay_start_seconds_,
-                  .tweak_amount = 0.001},
+                  .tweak_amount = 0.0005},
         PedalKnob{.name = "delay_end_seconds",
                   .value = delay_end_seconds_,
-                  .tweak_amount = 0.001},
+                  .tweak_amount = 0.0005},
     };
 
     return info;
@@ -100,6 +103,8 @@ public:
       rebuild_buffer = true;
     } else if (knob.name == "delay_blend") {
       delay_blend_ = knob.value;
+    } else if (knob.name == "feedback") {
+      feedback_ = knob.value;
     } else if (knob.name == "rate") {
       rate_ = knob.value;
     } else if (knob.name == "delay_start_seconds") {
@@ -118,6 +123,7 @@ private:
   void ClampParameters() {
     delay_seconds_ = std::clamp(delay_seconds_, 0.01, 2.0);
     delay_blend_ = std::clamp(delay_blend_, 0.0, 1.0);
+    feedback_ = std::clamp(feedback_, -0.85, 0.85);
     rate_ = std::clamp(rate_, 0.0, 20.0);
     delay_start_seconds_ =
         std::clamp(delay_start_seconds_, 0.0, delay_seconds_ - 0.001);
@@ -135,14 +141,15 @@ private:
 
   double delay_seconds_;
   double delay_blend_;
+  double feedback_ = 0.4;
   std::size_t delay_index_ = 0;
   // Controls the speed at which we move through the LFO curve.
-  double rate_ = 4.5;
+  double rate_ = 0.5;
   // Current x value in the LFO curve.
   double phase_ = 0.0;
   std::vector<SignalType> delay_buffer_;
   // Range of the delay modulation in seconds.
-  double delay_start_seconds_ = 0.001;
+  double delay_start_seconds_ = 0.0005;
   double delay_end_seconds_ = 0.005;
   // Precomputed the slope for mapping between the LFO output to the delay
   // range.

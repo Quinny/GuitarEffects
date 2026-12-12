@@ -6,8 +6,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "rtaudio/RtAudio.h"
@@ -39,7 +43,9 @@ inline SignalType clip(SignalType input) {
 
 // Callback on each buffer received from the RtAudio library. Applies the
 // block transformation function to the signal and writes the result into the
-// output buffer.
+// output buffer. Supports output-only streams (when `input_buffer == nullptr`,
+// e.g. for pre-recorded demo riff playback) by passing a zeroed input block
+// into `transform_block_fn`.
 inline int callback(void* output_buffer, void* input_buffer,
                     unsigned int buffered_frames, double /* stream_time */,
                     RtAudioStreamStatus status, void* data) {
@@ -55,14 +61,6 @@ inline int callback(void* output_buffer, void* input_buffer,
     stream_settings->overflow_count.fetch_add(1, std::memory_order_relaxed);
   }
 
-  if (!input_buffer) {
-    std::memset(output, 0,
-                static_cast<std::size_t>(buffered_frames) *
-                    static_cast<std::size_t>(num_output_channels) *
-                    sizeof(SignalType));
-    return 0;
-  }
-
   const auto* input = static_cast<const SignalType*>(input_buffer);
   auto& scratch = stream_settings->scratch_buffer;
   const unsigned int scratch_capacity =
@@ -72,7 +70,11 @@ inline int callback(void* output_buffer, void* input_buffer,
   while (offset < buffered_frames) {
     const unsigned int chunk =
         std::min(buffered_frames - offset, scratch_capacity);
-    std::copy(input + offset, input + offset + chunk, scratch.data());
+    if (input) {
+      std::copy(input + offset, input + offset + chunk, scratch.data());
+    } else {
+      std::fill(scratch.begin(), scratch.begin() + chunk, 0.0f);
+    }
     stream_settings->transform_block_fn(scratch.data(), chunk);
 
     for (unsigned int frame = 0; frame < chunk; ++frame) {
@@ -90,28 +92,39 @@ inline int callback(void* output_buffer, void* input_buffer,
 
 class AudioTransformer {
 public:
-  // Open an audio stream that reads signal from `input_device_index`,
-  // transforms it block-by-block using `transform_block_fn` and writes the
-  // result to `output_device_index`.
+  // Virtual input device ID used when streaming from the pre-recorded demo riff
+  // instead of a physical audio input device.
+  static constexpr int kDemoInputDeviceId = -1;
+
+  using ReconfigureCallback =
+      std::function<void(std::uint32_t sample_rate, int input_id, int output_id)>;
+
+  // Open an audio stream that reads signal from `input_device_index` (or
+  // `kDemoInputDeviceId` for output-only demo mode), transforms it block-by-block
+  // using `transform_block_fn`, and writes the result to `output_device_index`.
   AudioTransformer(SignalBlockTransformFn transform_block_fn,
-                   unsigned int input_device_index,
-                   unsigned int output_device_index) {
-    Init(std::move(transform_block_fn), input_device_index,
-         output_device_index);
+                   int input_device_index,
+                   int output_device_index,
+                   ReconfigureCallback on_reconfigured = nullptr)
+      : on_reconfigured_(std::move(on_reconfigured)) {
+    stream_settings_.transform_block_fn = std::move(transform_block_fn);
+    stream_settings_.scratch_buffer.assign(4096, 0.0f);
+    OpenStreamLocked(input_device_index, output_device_index);
   }
 
   // Convenience overload accepting a per-sample transform function.
   AudioTransformer(SignalTransformFn transform_fn,
-                   unsigned int input_device_index,
-                   unsigned int output_device_index) {
-    SignalBlockTransformFn block_fn =
+                   int input_device_index,
+                   int output_device_index) {
+    stream_settings_.transform_block_fn =
         [fn = std::move(transform_fn)](SignalType* buffer,
-                                         unsigned int num_frames) {
+                                       unsigned int num_frames) {
           for (unsigned int i = 0; i < num_frames; ++i) {
             buffer[i] = fn(buffer[i]);
           }
         };
-    Init(std::move(block_fn), input_device_index, output_device_index);
+    stream_settings_.scratch_buffer.assign(4096, 0.0f);
+    OpenStreamLocked(input_device_index, output_device_index);
   }
 
   AudioTransformer(const AudioTransformer&) = delete;
@@ -119,23 +132,85 @@ public:
 
   ~AudioTransformer() { Stop(); }
 
-  void Start() { audio_interface_.startStream(); }
+  void Start() {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    if (audio_interface_ && audio_interface_->isStreamOpen() &&
+        !audio_interface_->isStreamRunning()) {
+      audio_interface_->startStream();
+    }
+  }
 
   void Abort() {
-    if (audio_interface_.isStreamRunning()) {
-      audio_interface_.abortStream();
-    }
+    std::lock_guard<std::mutex> lock(control_mu_);
+    AbortLocked();
   }
 
   void Stop() {
-    Abort();
-    if (audio_interface_.isStreamOpen()) {
-      audio_interface_.closeStream();
-    }
+    std::lock_guard<std::mutex> lock(control_mu_);
+    StopLocked();
   }
 
-  std::uint32_t sample_rate() const { return sample_rate_; }
-  unsigned int frames_to_buffer() const { return frames_to_buffer_; }
+  // Safely switch to new input/output devices at runtime. If opening the new
+  // device pair fails, attempts to restore the previous stream and returns false.
+  bool Reconfigure(int new_input_device_index,
+                   int new_output_device_index,
+                   std::string* error_message = nullptr) {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    const int prev_input = input_device_id_;
+    const int prev_output = output_device_id_;
+    const bool was_running =
+        audio_interface_ && audio_interface_->isStreamRunning();
+
+    StopLocked();
+    try {
+      OpenStreamLocked(new_input_device_index, new_output_device_index);
+      if (was_running) {
+        audio_interface_->startStream();
+      }
+      return true;
+    } catch (const RtAudioError& err) {
+      if (error_message) {
+        *error_message = err.getMessage();
+      }
+    } catch (const std::exception& err) {
+      if (error_message) {
+        *error_message = err.what();
+      }
+    }
+
+    // Attempt rollback so audio doesn't stay dead if the new device rejected
+    // the stream configuration.
+    try {
+      StopLocked();
+      OpenStreamLocked(prev_input, prev_output);
+      if (was_running) {
+        audio_interface_->startStream();
+      }
+    } catch (...) {
+    }
+    return false;
+  }
+
+  std::uint32_t sample_rate() const {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    return sample_rate_;
+  }
+
+  int input_device_id() const {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    return input_device_id_;
+  }
+
+  int output_device_id() const {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    return output_device_id_;
+  }
+
+  unsigned int frames_to_buffer() const {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    return frames_to_buffer_;
+  }
+
   std::uint64_t OverflowCount() const {
     return stream_settings_.overflow_count.load(std::memory_order_relaxed);
   }
@@ -159,66 +234,105 @@ public:
   }
 
 private:
-  void Init(SignalBlockTransformFn transform_block_fn,
-            unsigned int input_device_index,
-            unsigned int output_device_index) {
-    const unsigned int device_count = audio_interface_.getDeviceCount();
-    if (input_device_index >= device_count ||
-        output_device_index >= device_count) {
-      throw std::out_of_range("Audio device index out of range");
+  void AbortLocked() {
+    if (audio_interface_ && audio_interface_->isStreamRunning()) {
+      audio_interface_->abortStream();
     }
+  }
 
-    const auto input_device =
-        audio_interface_.getDeviceInfo(input_device_index);
-    const auto output_device =
-        audio_interface_.getDeviceInfo(output_device_index);
-    if (!input_device.probed || input_device.inputChannels == 0) {
-      throw std::runtime_error("Selected input device has no input channels");
+  void StopLocked() {
+    AbortLocked();
+    if (audio_interface_ && audio_interface_->isStreamOpen()) {
+      audio_interface_->closeStream();
     }
+  }
+
+  void OpenStreamLocked(int input_device_index, int output_device_index) {
+    // Recreate RtAudio instance so newly connected/disconnected USB audio
+    // interfaces are discovered and backend state is completely fresh.
+    audio_interface_ = std::make_unique<RtAudio>();
+    const int device_count =
+        static_cast<int>(audio_interface_->getDeviceCount());
+
+    if (output_device_index < 0 || output_device_index >= device_count) {
+      throw std::out_of_range("Output audio device index out of range");
+    }
+    const auto output_device =
+        audio_interface_->getDeviceInfo(static_cast<unsigned int>(output_device_index));
     if (!output_device.probed || output_device.outputChannels == 0) {
       throw std::runtime_error("Selected output device has no output channels");
     }
 
-    sample_rate_ = std::min(input_device.preferredSampleRate,
-                            output_device.preferredSampleRate);
+    const bool use_demo_input = (input_device_index == kDemoInputDeviceId);
+    RtAudio::DeviceInfo input_device{};
+    if (!use_demo_input) {
+      if (input_device_index < 0 || input_device_index >= device_count) {
+        throw std::out_of_range("Input audio device index out of range");
+      }
+      input_device = audio_interface_->getDeviceInfo(
+          static_cast<unsigned int>(input_device_index));
+      if (!input_device.probed || input_device.inputChannels == 0) {
+        throw std::runtime_error("Selected input device has no input channels");
+      }
+    }
+
+    if (use_demo_input) {
+      sample_rate_ = output_device.preferredSampleRate;
+    } else {
+      sample_rate_ = std::min(input_device.preferredSampleRate,
+                              output_device.preferredSampleRate);
+    }
     if (sample_rate_ == 0) {
       sample_rate_ = 44100;
     }
 
-    stream_settings_.transform_block_fn = std::move(transform_block_fn);
     stream_settings_.num_output_channels =
         static_cast<int>(output_device.outputChannels);
-    // Pre-allocate scratch buffer larger than typical callback sizes so the
-    // callback never allocates even if the backend passes a larger buffer.
-    stream_settings_.scratch_buffer.assign(4096, 0.0f);
 
-    input_stream_parameters_.deviceId = input_device_index;
-    // Most guitars just output mono.
-    input_stream_parameters_.nChannels = 1;
-
-    output_stream_parameters_.deviceId = output_device_index;
+    output_stream_parameters_ = RtAudio::StreamParameters{};
+    output_stream_parameters_.deviceId =
+        static_cast<unsigned int>(output_device_index);
     output_stream_parameters_.nChannels = output_device.outputChannels;
 
-    audio_interface_.showWarnings(true);
+    RtAudio::StreamParameters* input_params_ptr = nullptr;
+    if (!use_demo_input) {
+      input_stream_parameters_ = RtAudio::StreamParameters{};
+      input_stream_parameters_.deviceId =
+          static_cast<unsigned int>(input_device_index);
+      // Most guitars just output mono.
+      input_stream_parameters_.nChannels = 1;
+      input_params_ptr = &input_stream_parameters_;
+    }
 
-    // 32 was chosen experimentally as the lowest possible value that doesn't
-    // cause sound cards to complain.
+    audio_interface_->showWarnings(true);
     frames_to_buffer_ = 32;
+    stream_options_ = RtAudio::StreamOptions{};
 
-    audio_interface_.openStream(
-        &output_stream_parameters_, &input_stream_parameters_, RTAUDIO_FLOAT32,
+    input_device_id_ = input_device_index;
+    output_device_id_ = output_device_index;
+
+    // Notify sample-rate / input-mode listeners before the stream starts so
+    // pedals and Playback update without racing the audio callback.
+    if (on_reconfigured_) {
+      on_reconfigured_(sample_rate_, input_device_id_, output_device_id_);
+    }
+
+    audio_interface_->openStream(
+        &output_stream_parameters_, input_params_ptr, RTAUDIO_FLOAT32,
         sample_rate_, &frames_to_buffer_, &internal::callback,
         &stream_settings_, &stream_options_);
   }
 
-  RtAudio audio_interface_;
+  mutable std::mutex control_mu_;
+  std::unique_ptr<RtAudio> audio_interface_;
   RtAudio::StreamParameters input_stream_parameters_;
   RtAudio::StreamParameters output_stream_parameters_;
   RtAudio::StreamOptions stream_options_;
   internal::StreamSettings stream_settings_;
+  ReconfigureCallback on_reconfigured_;
+  int input_device_id_ = kDemoInputDeviceId;
+  int output_device_id_ = 0;
   std::uint32_t sample_rate_ = 44100;
-  // Zero means let RtAudio pick the smallest allowed buffer size. Smaller
-  // buffers means lower latency as the library waits less for frames.
   unsigned int frames_to_buffer_ = 0;
 };
 

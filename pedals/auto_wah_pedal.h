@@ -25,16 +25,15 @@ public:
     // at 44.1kHz) to avoid per-sample sin/cos overhead while remaining smooth.
     if ((sample_counter_++ & 15) == 0) {
       const double max_nyquist = sample_rate_ * 0.45;
+      const double sweep = std::clamp(env * responsiveness_, 0.0, 1.0);
       const double cut_off = std::clamp(
-          min_frequency_ +
-              (max_frequency_ - min_frequency_) * (env * responsiveness_),
+          min_frequency_ + (max_frequency_ - min_frequency_) * sweep,
           20.0, max_nyquist);
-      lowpass_.config(cut_off, sample_rate_, q_);
       bandpass_.config(cut_off, sample_rate_, q_);
     }
 
-    // Mix the output of the filters with the dry signal.
-    const auto filter_signal = bandpass_(lowpass_(signal));
+    // Mix the resonant bandpass wah output with the dry signal.
+    const auto filter_signal = bandpass_(signal);
     return static_cast<SignalType>((filter_mix_ * filter_signal) +
                                    (1.0 - filter_mix_) * signal);
   }
@@ -44,7 +43,7 @@ public:
       return;
     }
     sample_rate_ = sample_rate;
-    envelope_tracker_.config(0.015, 0.015, sample_rate_);
+    envelope_tracker_.config(0.015, 0.06, sample_rate_);
     ClampParameters();
     ReconfigureFilters(min_frequency_);
   }
@@ -62,17 +61,17 @@ public:
         PedalKnob{
             .name = "min_frequency_hz",
             .value = min_frequency_,
-            .tweak_amount = 100,
+            .tweak_amount = 50,
         },
         PedalKnob{
             .name = "responsiveness",
             .value = responsiveness_,
-            .tweak_amount = 0.1,
+            .tweak_amount = 0.5,
         },
         PedalKnob{
             .name = "q",
             .value = q_,
-            .tweak_amount = 0.1,
+            .tweak_amount = 0.25,
         },
         PedalKnob{
             .name = "filter_mix",
@@ -108,30 +107,28 @@ private:
     const double max_nyquist = sample_rate_ * 0.45;
     min_frequency_ = std::clamp(min_frequency_, 20.0, max_nyquist);
     max_frequency_ = std::clamp(max_frequency_, min_frequency_, max_nyquist);
-    responsiveness_ = std::clamp(responsiveness_, 0.0, 20.0);
-    q_ = std::clamp(q_, 0.1, 20.0);
+    responsiveness_ = std::clamp(responsiveness_, 0.0, 40.0);
+    q_ = std::clamp(q_, 0.5, 15.0);
     filter_mix_ = std::clamp(filter_mix_, 0.0, 1.0);
   }
 
   void ReconfigureFilters(double freq) {
-    lowpass_.config(freq, sample_rate_, q_);
     bandpass_.config(freq, sample_rate_, q_);
   }
 
-  cycfi::q::lowpass lowpass_{2000, 44100, 2.5};
-  cycfi::q::bandpass_csg bandpass_{2000, 44100, 2.5};
+  cycfi::q::bandpass_cpg bandpass_{300, 44100, 3.0};
 
-  // Set attack and release very low so they respond quickly to playing
-  // dynamics.
+  // Fast attack tracks pick transients; slightly slower release creates a
+  // natural vocal wah decay.
   cycfi::q::envelope_follower envelope_tracker_{/* attack_seconds= */ 0.015,
-                                                /* release_seconds= */ 0.015,
+                                                /* release_seconds= */ 0.06,
                                                 /* sample_rate= */ 44100};
 
-  double max_frequency_ = 2000;
-  double min_frequency_ = 20;
-  double responsiveness_ = 2.5;
-  double q_ = 2.5;
-  double filter_mix_ = 1.0;
+  double max_frequency_ = 2400;
+  double min_frequency_ = 300;
+  double responsiveness_ = 8.0;
+  double q_ = 3.0;
+  double filter_mix_ = 0.85;
   unsigned int sample_counter_ = 0;
 };
 

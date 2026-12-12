@@ -48,12 +48,12 @@ class CompressorPedal : public PedalBase<CompressorPedal> {
 
     info.knobs = {
         PedalKnob{
-            .name = "attack", .value = attack_seconds_, .tweak_amount = 0.1},
+            .name = "attack", .value = attack_seconds_, .tweak_amount = 0.005},
         PedalKnob{
-            .name = "release", .value = release_seconds_, .tweak_amount = 0.1},
+            .name = "release", .value = release_seconds_, .tweak_amount = 0.02},
         PedalKnob{
-            .name = "threshold", .value = threshold_, .tweak_amount = 0.1},
-        PedalKnob{.name = "ratio", .value = ratio_, .tweak_amount = 0.1},
+            .name = "threshold", .value = threshold_, .tweak_amount = 0.02},
+        PedalKnob{.name = "ratio", .value = ratio_, .tweak_amount = 0.05},
         PedalKnob{
             .name = "makeup_gain", .value = makeup_gain_, .tweak_amount = 0.1},
     };
@@ -84,9 +84,9 @@ class CompressorPedal : public PedalBase<CompressorPedal> {
  private:
   double attack_seconds_;
   double release_seconds_;
-  float threshold_ = 0.1f;
-  float ratio_ = 0.1f;
-  double makeup_gain_ = 1.0;
+  float threshold_ = 0.08f;
+  float ratio_ = 0.25f;
+  double makeup_gain_ = 1.5;
 
   cycfi::q::compressor compressor_{threshold_, ratio_};
   cycfi::q::envelope_follower envelope_tracker_;
@@ -94,7 +94,7 @@ class CompressorPedal : public PedalBase<CompressorPedal> {
 
 REGISTER_PEDAL("Compressor", []() {
   return std::unique_ptr<Pedal>(new CompressorPedal(
-      /* attack_seconds= */ 0.4, /* release_seconds= */ 0.4));
+      /* attack_seconds= */ 0.01, /* release_seconds= */ 0.15));
 });
 
 #endif /* COMPRESSOR_PEDAL_H */

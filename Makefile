@@ -4,14 +4,14 @@ COMPILE_FLAGS = -O3 \
 								-Wall -Wextra -Wno-unused-parameter \
 								-lpthread \
 								-lboost_system \
-								-I crow/include \
+								-isystem crow/include \
 								-std=c++17 \
 								-I . \
 								-D CROW_DISABLE_STATIC_DIR \
-								-I cycfi/Q/q_lib/include \
-								-I cycfi/infra/include
+								-isystem cycfi/Q/q_lib/include \
+								-isystem cycfi/infra/include
 
-EXTRA_SRCS =
+EXTRA_OBJS =
 
 MATPLOT_FLAGS = $(shell python3-config --includes --ldflags 2>/dev/null || echo "-I/usr/include/python3.11 -lpython3.11")
 
@@ -27,12 +27,14 @@ ifeq ($(UNAME), Linux)
 	COMPILE_FLAGS += $(shell sdl2-config --cflags --libs)
 endif
 ifeq ($(UNAME), Darwin)
-	COMPILE_FLAGS += -Wno-enum-constexpr-conversion -Wno-c99-designator -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
+	COMPILE_FLAGS += -Wno-enum-constexpr-conversion -Wno-c99-designator \
+									 -Wno-deprecated-builtins -Wno-deprecated-declarations -Wno-deprecated-copy \
+									 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
 	ifeq ($(ARCH), arm64)
 		COMPILE_FLAGS += -I/opt/homebrew/include -L/opt/homebrew/lib
 		COMPILE_FLAGS += $(shell sdl2-config --cflags --libs)
 		COMPILE_FLAGS += -D__MACOSX_CORE__ -framework CoreAudio -framework CoreFoundation
-		EXTRA_SRCS += rtaudio/RtAudio.cpp
+		EXTRA_OBJS += bin/RtAudio.o
 	else
 		COMPILE_FLAGS += -lrtAudio -lsdl2
 	endif
@@ -45,14 +47,17 @@ all: makedir record server
 makedir:
 	mkdir -p bin
 
-plot: plot.cpp $(HEADERS) makedir
-	${COMPILER} plot.cpp ${EXTRA_SRCS} ${COMPILE_FLAGS} ${MATPLOT_FLAGS} -o ./bin/plot
+bin/RtAudio.o: rtaudio/RtAudio.cpp rtaudio/RtAudio.h | makedir
+	${COMPILER} -c rtaudio/RtAudio.cpp -O3 -std=c++17 -w -D__MACOSX_CORE__ -o bin/RtAudio.o
 
-server: web/main.cpp $(HEADERS) makedir
-	${COMPILER} web/main.cpp ${EXTRA_SRCS} ${COMPILE_FLAGS} -o ./bin/server
+plot: plot.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} plot.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} ${MATPLOT_FLAGS} -o ./bin/plot
 
-record: record.cpp $(HEADERS) makedir
-	${COMPILER} record.cpp ${EXTRA_SRCS} ${COMPILE_FLAGS} -o ./bin/record
+server: web/main.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} web/main.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/server
+
+record: record.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} record.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/record
 
 run: server
 	cd web && ../bin/server

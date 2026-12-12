@@ -285,6 +285,165 @@ class ActivePedal extends React.Component {
   }
 }
 
+// Audio input/output device selector bar (including pre-recorded demo riff).
+class DeviceSelector extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      inputs: [],
+      outputs: [],
+      selectedInput: -1,
+      selectedOutput: 0,
+      sampleRate: 0,
+      switching: false,
+      error: ''
+    };
+    this.isMountedFlag = false;
+    this.refreshDevices = this.refreshDevices.bind(this);
+    this.onInputChange = this.onInputChange.bind(this);
+    this.onOutputChange = this.onOutputChange.bind(this);
+  }
+
+  componentDidMount() {
+    this.isMountedFlag = true;
+    this.refreshDevices();
+  }
+
+  componentWillReceiveProps(nextProps) {
+    if (nextProps.refreshToken !== this.props.refreshToken) {
+      this.refreshDevices();
+    }
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+  }
+
+  refreshDevices() {
+    fetchJson('/devices')
+      .then((data) => {
+        if (!this.isMountedFlag) {
+          return;
+        }
+        this.setState({
+          inputs: data.inputs || [],
+          outputs: data.outputs || [],
+          selectedInput: data.selected_input,
+          selectedOutput: data.selected_output,
+          sampleRate: data.sample_rate || 0
+        });
+      })
+      .catch((err) => console.error(err));
+  }
+
+  applySelection(inputId, outputId) {
+    this.setState({
+      selectedInput: inputId,
+      selectedOutput: outputId,
+      switching: true,
+      error: ''
+    });
+    const params = new URLSearchParams({
+      input: String(inputId),
+      output: String(outputId)
+    });
+    fetch('/select_devices?' + params.toString(), { method: 'POST' })
+      .then((res) => {
+        if (!res.ok) {
+          return res.text().then((msg) => {
+            throw new Error(msg || 'HTTP ' + res.status);
+          });
+        }
+        if (this.isMountedFlag) {
+          this.setState({ switching: false, error: '' });
+          this.refreshDevices();
+        }
+      })
+      .catch((err) => {
+        if (this.isMountedFlag) {
+          this.setState({
+            switching: false,
+            error: err.message || 'Failed to switch device'
+          });
+          this.refreshDevices();
+        }
+      });
+  }
+
+  onInputChange(event) {
+    const newInput = parseInt(event.target.value, 10);
+    this.applySelection(newInput, this.state.selectedOutput);
+  }
+
+  onOutputChange(event) {
+    const newOutput = parseInt(event.target.value, 10);
+    this.applySelection(this.state.selectedInput, newOutput);
+  }
+
+  render() {
+    const inputOptions = this.state.inputs.map((dev) => (
+      <option key={'in-' + dev.id} value={dev.id}>
+        {dev.name}
+      </option>
+    ));
+    const outputOptions = this.state.outputs.map((dev) => (
+      <option key={'out-' + dev.id} value={dev.id}>
+        {dev.name}
+      </option>
+    ));
+
+    return (
+      <div className="device-selector mb-3">
+        <div className="form-inline justify-content-center">
+          <label className="mr-2 font-weight-bold" htmlFor="audio-input-select">
+            Input:
+          </label>
+          <select
+            id="audio-input-select"
+            className="form-control form-control-sm mr-3 mb-1"
+            value={this.state.selectedInput}
+            disabled={this.state.switching}
+            onChange={this.onInputChange}>
+            {inputOptions}
+          </select>
+
+          <label className="mr-2 font-weight-bold" htmlFor="audio-output-select">
+            Output:
+          </label>
+          <select
+            id="audio-output-select"
+            className="form-control form-control-sm mr-2 mb-1"
+            value={this.state.selectedOutput}
+            disabled={this.state.switching}
+            onChange={this.onOutputChange}>
+            {outputOptions}
+          </select>
+
+          <button
+            type="button"
+            className="btn btn-outline-secondary btn-sm mb-1"
+            disabled={this.state.switching}
+            onClick={this.refreshDevices}
+            title="Re-scan connected audio interfaces">
+            Rescan
+          </button>
+
+          {this.state.sampleRate > 0 && (
+            <span className="badge badge-dark ml-2 mb-1">
+              {this.state.sampleRate} Hz
+            </span>
+          )}
+        </div>
+        {this.state.error && (
+          <div className="text-danger text-center small mt-1">
+            {this.state.error}
+          </div>
+        )}
+      </div>
+    );
+  }
+}
+
 // The board of active pedals.
 class PedalBoard extends React.Component {
   constructor(props) {
@@ -292,58 +451,23 @@ class PedalBoard extends React.Component {
     this.state = {
       pedals: []
     };
-    this.socket = null;
-    this.reconnectTimer = null;
-    this.reconnectDelayMs = 500;
     this.isMountedFlag = false;
-    this.connectWebSocket = this.connectWebSocket.bind(this);
     this.refresh = this.refresh.bind(this);
   }
 
   componentDidMount() {
     this.isMountedFlag = true;
-    this.connectWebSocket();
     this.refresh();
+  }
+
+  componentWillReceiveProps(nextProps) {
+    if (nextProps.refreshToken !== this.props.refreshToken) {
+      this.refresh();
+    }
   }
 
   componentWillUnmount() {
     this.isMountedFlag = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.socket) {
-      this.socket.onclose = null;
-      this.socket.close();
-      this.socket = null;
-    }
-  }
-
-  connectWebSocket() {
-    if (!this.isMountedFlag) {
-      return;
-    }
-    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-    const sock = new WebSocket(proto + window.location.host + '/updates');
-    this.socket = sock;
-
-    sock.onopen = () => {
-      this.reconnectDelayMs = 500;
-    };
-    sock.onmessage = () => {
-      this.refresh();
-    };
-    sock.onclose = () => {
-      if (!this.isMountedFlag) {
-        return;
-      }
-      const delay = this.reconnectDelayMs;
-      this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 5000);
-      this.reconnectTimer = setTimeout(this.connectWebSocket, delay);
-    };
-    sock.onerror = () => {
-      sock.close();
-    };
   }
 
   // Refetch the active pedals from the server.
@@ -402,12 +526,72 @@ class PedalBoard extends React.Component {
 }
 
 class App extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      refreshToken: 0
+    };
+    this.socket = null;
+    this.reconnectTimer = null;
+    this.reconnectDelayMs = 500;
+    this.isMountedFlag = false;
+    this.connectWebSocket = this.connectWebSocket.bind(this);
+  }
+
+  componentDidMount() {
+    this.isMountedFlag = true;
+    this.connectWebSocket();
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      this.socket.onclose = null;
+      this.socket.close();
+      this.socket = null;
+    }
+  }
+
+  connectWebSocket() {
+    if (!this.isMountedFlag) {
+      return;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const sock = new WebSocket(proto + window.location.host + '/updates');
+    this.socket = sock;
+
+    sock.onopen = () => {
+      this.reconnectDelayMs = 500;
+    };
+    sock.onmessage = () => {
+      if (this.isMountedFlag) {
+        this.setState((prev) => ({ refreshToken: prev.refreshToken + 1 }));
+      }
+    };
+    sock.onclose = () => {
+      if (!this.isMountedFlag) {
+        return;
+      }
+      const delay = this.reconnectDelayMs;
+      this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 5000);
+      this.reconnectTimer = setTimeout(this.connectWebSocket, delay);
+    };
+    sock.onerror = () => {
+      sock.close();
+    };
+  }
+
   render() {
     return (
       <div>
+        <DeviceSelector refreshToken={this.state.refreshToken} />
         <AvailablePedalList />
         <hr />
-        <PedalBoard />
+        <PedalBoard refreshToken={this.state.refreshToken} />
       </div>
     );
   }

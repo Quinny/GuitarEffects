@@ -1,21 +1,267 @@
 #ifndef HANDLERS_H
 #define HANDLERS_H
 
+#include "audio_transformer.h"
 #include "crow.h"
 #include "pedal_registry.h"
 #include "pedals/all_pedals.h"
+#include "rtaudio/RtAudio.h"
 #include "web/pedal_board.h"
 #include "web/serializers.h"
 
 #include <cmath>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
+
+struct AudioDeviceEntry {
+  int device_index;
+  RtAudio::DeviceInfo info;
+};
+
+class AudioDeviceManager {
+public:
+  static constexpr const char* kDemoRiffConfigName = "__DEMO_RIFF__";
+  static constexpr const char* kDemoRiffDisplayName =
+      "Pre-recorded Demo Riff (Clean Guitar)";
+
+  explicit AudioDeviceManager(std::string devices_file = "devices.txt")
+      : devices_file_(std::move(devices_file)) {}
+
+  void AttachTransformer(AudioTransformer* transformer) {
+    std::lock_guard<std::mutex> lock(mu_);
+    transformer_ = transformer;
+  }
+
+  static std::vector<AudioDeviceEntry> EnumerateDevices(
+      int* default_input_id = nullptr, int* default_output_id = nullptr) {
+    std::vector<AudioDeviceEntry> devices;
+    RtAudio audio;
+    if (default_input_id) {
+      *default_input_id = static_cast<int>(audio.getDefaultInputDevice());
+    }
+    if (default_output_id) {
+      *default_output_id = static_cast<int>(audio.getDefaultOutputDevice());
+    }
+    const unsigned int count = audio.getDeviceCount();
+    for (unsigned int i = 0; i < count; ++i) {
+      auto info = audio.getDeviceInfo(i);
+      if (!info.probed) {
+        continue;
+      }
+      devices.push_back(
+          AudioDeviceEntry{.device_index = static_cast<int>(i), .info = info});
+    }
+    return devices;
+  }
+
+  // Determine initial (input_id, output_id) from devices.txt, falling back
+  // automatically to system default devices without blocking on stdin.
+  std::pair<int, int> SelectInitialDevices(bool force_demo_input) {
+    int default_in = -1;
+    int default_out = -1;
+    const auto all_devices = EnumerateDevices(&default_in, &default_out);
+
+    int selected_input = AudioTransformer::kDemoInputDeviceId;
+    int selected_output = -1;
+    bool found_saved_input = false;
+    bool found_saved_output = false;
+
+    std::ifstream file(devices_file_);
+    if (file) {
+      std::string saved_in_name;
+      std::string saved_out_name;
+      std::getline(file, saved_in_name);
+      std::getline(file, saved_out_name);
+
+      if (saved_in_name == kDemoRiffConfigName) {
+        selected_input = AudioTransformer::kDemoInputDeviceId;
+        found_saved_input = true;
+      } else if (!saved_in_name.empty()) {
+        for (const auto& d : all_devices) {
+          if (d.info.inputChannels > 0 && d.info.name == saved_in_name) {
+            selected_input = d.device_index;
+            found_saved_input = true;
+            break;
+          }
+        }
+      }
+
+      if (!saved_out_name.empty()) {
+        for (const auto& d : all_devices) {
+          if (d.info.outputChannels > 0 && d.info.name == saved_out_name) {
+            selected_output = d.device_index;
+            found_saved_output = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!found_saved_output) {
+      for (const auto& d : all_devices) {
+        if (d.device_index == default_out && d.info.outputChannels > 0) {
+          selected_output = d.device_index;
+          break;
+        }
+      }
+      if (selected_output < 0) {
+        for (const auto& d : all_devices) {
+          if (d.info.outputChannels > 0) {
+            selected_output = d.device_index;
+            break;
+          }
+        }
+      }
+    }
+
+    if (selected_output < 0) {
+      throw std::runtime_error("No audio output devices available");
+    }
+
+    if (force_demo_input) {
+      selected_input = AudioTransformer::kDemoInputDeviceId;
+    } else if (!found_saved_input) {
+      bool picked_hw_in = false;
+      for (const auto& d : all_devices) {
+        if (d.device_index == default_in && d.info.inputChannels > 0) {
+          selected_input = d.device_index;
+          picked_hw_in = true;
+          break;
+        }
+      }
+      if (!picked_hw_in) {
+        for (const auto& d : all_devices) {
+          if (d.info.inputChannels > 0) {
+            selected_input = d.device_index;
+            picked_hw_in = true;
+            break;
+          }
+        }
+      }
+      if (!picked_hw_in) {
+        selected_input = AudioTransformer::kDemoInputDeviceId;
+      }
+    }
+
+    std::string in_label = kDemoRiffDisplayName;
+    std::string out_label = "Unknown";
+    for (const auto& d : all_devices) {
+      if (d.device_index == selected_input) {
+        in_label = d.info.name;
+      }
+      if (d.device_index == selected_output) {
+        out_label = d.info.name;
+      }
+    }
+    std::cout << "Audio input : " << in_label << "\n"
+              << "Audio output: " << out_label << std::endl;
+
+    return {selected_input, selected_output};
+  }
+
+  crow::json::wvalue DescribeDevices() const {
+    const auto all_devices = EnumerateDevices();
+    int active_in = AudioTransformer::kDemoInputDeviceId;
+    int active_out = -1;
+    std::uint32_t sample_rate = 44100;
+
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (transformer_) {
+        active_in = transformer_->input_device_id();
+        active_out = transformer_->output_device_id();
+        sample_rate = transformer_->sample_rate();
+      }
+    }
+
+    std::vector<crow::json::wvalue> inputs;
+    {
+      crow::json::wvalue demo_entry;
+      demo_entry["id"] = AudioTransformer::kDemoInputDeviceId;
+      demo_entry["name"] = kDemoRiffDisplayName;
+      inputs.push_back(std::move(demo_entry));
+    }
+
+    std::vector<crow::json::wvalue> outputs;
+    for (const auto& d : all_devices) {
+      if (d.info.inputChannels > 0) {
+        crow::json::wvalue entry;
+        entry["id"] = d.device_index;
+        entry["name"] = d.info.name;
+        inputs.push_back(std::move(entry));
+      }
+      if (d.info.outputChannels > 0) {
+        crow::json::wvalue entry;
+        entry["id"] = d.device_index;
+        entry["name"] = d.info.name;
+        outputs.push_back(std::move(entry));
+      }
+    }
+
+    crow::json::wvalue response;
+    response["selected_input"] = active_in;
+    response["selected_output"] = active_out;
+    response["sample_rate"] = sample_rate;
+    response["inputs"] = std::move(inputs);
+    response["outputs"] = std::move(outputs);
+    return response;
+  }
+
+  bool SelectDevices(int input_id, int output_id, std::string* error_message) {
+    AudioTransformer* transformer = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      transformer = transformer_;
+    }
+    if (!transformer) {
+      if (error_message) {
+        *error_message = "Audio engine not initialized";
+      }
+      return false;
+    }
+
+    if (!transformer->Reconfigure(input_id, output_id, error_message)) {
+      return false;
+    }
+
+    const auto all_devices = EnumerateDevices();
+    std::string in_name = (input_id == AudioTransformer::kDemoInputDeviceId)
+                              ? kDemoRiffConfigName
+                              : "";
+    std::string out_name;
+    for (const auto& d : all_devices) {
+      if (d.device_index == input_id && d.info.inputChannels > 0) {
+        in_name = d.info.name;
+      }
+      if (d.device_index == output_id && d.info.outputChannels > 0) {
+        out_name = d.info.name;
+      }
+    }
+
+    if (!in_name.empty() && !out_name.empty()) {
+      std::lock_guard<std::mutex> lock(mu_);
+      std::ofstream out_file(devices_file_);
+      if (out_file) {
+        out_file << in_name << "\n" << out_name;
+      }
+    }
+    return true;
+  }
+
+private:
+  std::string devices_file_;
+  mutable std::mutex mu_;
+  AudioTransformer* transformer_ = nullptr;
+};
 
 class StaticFileHandler {
 public:
@@ -293,6 +539,64 @@ public:
     response["temp"] = temp_celcius;
     return response;
   }
+};
+
+class GetDevicesHandler {
+public:
+  explicit GetDevicesHandler(const AudioDeviceManager* device_manager)
+      : device_manager_(device_manager) {}
+
+  crow::response operator()() const {
+    return crow::response(device_manager_->DescribeDevices());
+  }
+
+private:
+  const AudioDeviceManager* device_manager_;
+};
+
+class SelectDevicesHandler {
+public:
+  SelectDevicesHandler(AudioDeviceManager* device_manager,
+                       UpdatesHandler* updates)
+      : device_manager_(device_manager), updates_(updates) {}
+
+  crow::response operator()(const crow::request& request) const {
+    auto* input_param = request.url_params.get("input");
+    auto* output_param = request.url_params.get("output");
+    if (!input_param || !output_param) {
+      return crow::response(400, "Missing 'input' or 'output' parameter");
+    }
+
+    int input_id = 0;
+    int output_id = 0;
+    try {
+      const std::string in_str(input_param);
+      const std::string out_str(output_param);
+      std::size_t in_len = 0;
+      std::size_t out_len = 0;
+      input_id = std::stoi(in_str, &in_len);
+      output_id = std::stoi(out_str, &out_len);
+      if (in_len != in_str.size() || out_len != out_str.size()) {
+        return crow::response(400, "Invalid device ID");
+      }
+    } catch (const std::exception&) {
+      return crow::response(400, "Invalid device ID");
+    }
+
+    std::string error_message;
+    if (!device_manager_->SelectDevices(input_id, output_id, &error_message)) {
+      return crow::response(
+          400, error_message.empty() ? "Failed to switch audio devices"
+                                     : error_message);
+    }
+
+    updates_->OnUpdate();
+    return crow::response(200);
+  }
+
+private:
+  mutable AudioDeviceManager* device_manager_;
+  mutable UpdatesHandler* updates_;
 };
 
 #endif /* HANDLERS_H */

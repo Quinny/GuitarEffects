@@ -10,8 +10,8 @@
 #include "pedals/filter_pedal.h"
 #include "q/fx/biquad.hpp"
 
-// A pedal which applies a basic bandpass filter to the input.
-class BandpassPedal : public FilterPedal<cycfi::q::bandpass_csg> {
+// A pedal which applies a basic bandpass filter (constant 0 dB peak gain).
+class BandpassPedal : public FilterPedal<cycfi::q::bandpass_cpg> {
  public:
   std::string GetName() override { return "BandpassFilter"; }
 };

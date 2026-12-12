@@ -10,7 +10,6 @@
 #include "pedals/delay_pedal.h"
 #include "pedals/distortion_pedal.h"
 #include "pedals/echo_pedal.h"
-#include "pedals/filter_pedal.h"
 #include "pedals/flanger_pedal.h"
 #include "pedals/fuzz_pedal.h"
 #include "pedals/looper_pedal.h"
@@ -22,6 +21,6 @@
 #include "pedals/sigmoid_pedal.h"
 #include "pedals/tanh_pedal.h"
 #include "pedals/wav_looper.h"
-#include "pedals/wave_shaper_pedal.h"
+#include "pedals/hard_clip_pedal.h"
 
 #endif /* ALL_PEDALS_H */

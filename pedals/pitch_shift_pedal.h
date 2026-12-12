@@ -52,8 +52,9 @@ public:
 
     const double sample_a = ReadInterpolated(read_index_);
     const double sample_b = ReadInterpolated(read_index_b);
+    const double shifted = sample_a * weight_a + sample_b * weight_b;
 
-    return static_cast<SignalType>(sample_a * weight_a + sample_b * weight_b);
+    return static_cast<SignalType>((1.0 - mix_) * signal + mix_ * shifted);
   }
 
   void SetSampleRate(std::uint32_t sample_rate) override {
@@ -73,7 +74,8 @@ public:
                   .tweak_amount = 0.1},
         PedalKnob{.name = "buffer_size_seconds",
                   .value = buffer_size_seconds_,
-                  .tweak_amount = 0.1},
+                  .tweak_amount = 0.02},
+        PedalKnob{.name = "mix", .value = mix_, .tweak_amount = 0.1},
     };
     return info;
   }
@@ -87,6 +89,8 @@ public:
     } else if (knob.name == "buffer_size_seconds") {
       buffer_size_seconds_ = std::clamp(knob.value, 0.01, 2.0);
       RebuildBuffer();
+    } else if (knob.name == "mix") {
+      mix_ = std::clamp(knob.value, 0.0, 1.0);
     }
   }
 
@@ -109,6 +113,7 @@ private:
 
   double shift_factor_;
   double buffer_size_seconds_;
+  double mix_ = 1.0;
   std::vector<SignalType> buffer_;
   std::size_t write_index_ = 0;
   double read_index_ = 0.0;
@@ -117,7 +122,7 @@ private:
 REGISTER_PEDAL("PitchShift", []() {
   return std::unique_ptr<Pedal>(
       new PitchShiftPedal(/* shift_factor =*/1.5,
-                          /* buffer_size_seconds= */ 0.1));
+                          /* buffer_size_seconds= */ 0.06));
 });
 
 #endif /* PITCH_SHIFT_PEDAL_H */

@@ -25,11 +25,15 @@ class EchoPedal : public PedalBase<EchoPedal> {
   }
 
   SignalType Transform(SignalType signal) override {
-    const SignalType prev = echo_buffer_[echo_index_];
+    const SignalType delayed = echo_buffer_[echo_index_];
+    // Gentle 1-pole lowpass damping in the feedback path for warm tape-like
+    // repeats.
+    feedback_lp_ =
+        static_cast<SignalType>(feedback_lp_ + 0.4 * (delayed - feedback_lp_));
     echo_buffer_[echo_index_] =
-        static_cast<SignalType>((prev + signal) / decay_factor_);
+        static_cast<SignalType>((feedback_lp_ + signal) / decay_factor_);
     echo_index_ = (echo_index_ + 1) % echo_buffer_.size();
-    return signal + echo_buffer_[echo_index_];
+    return static_cast<SignalType>(signal + delayed);
   }
 
   void SetSampleRate(std::uint32_t sample_rate) override {
@@ -49,7 +53,7 @@ class EchoPedal : public PedalBase<EchoPedal> {
                   .tweak_amount = 0.1},
         PedalKnob{.name = "decay_factor",
                   .value = decay_factor_,
-                  .tweak_amount = 0.5},
+                  .tweak_amount = 0.2},
     };
     return info;
   }
@@ -71,18 +75,20 @@ class EchoPedal : public PedalBase<EchoPedal> {
     const std::size_t size = std::max<std::size_t>(
         1, static_cast<std::size_t>(echo_seconds_ * sample_rate_));
     echo_index_ = 0;
+    feedback_lp_ = 0.0f;
     echo_buffer_.assign(size, 0.0f);
   }
 
   double echo_seconds_;
   double decay_factor_;
   std::size_t echo_index_ = 0;
+  SignalType feedback_lp_ = 0.0f;
   std::vector<SignalType> echo_buffer_;
 };
 
 REGISTER_PEDAL("Echo", []() {
   return std::unique_ptr<Pedal>(
-      new EchoPedal(/* echo_seconds= */ 0.5, /* decay_factor= */ 4));
+      new EchoPedal(/* echo_seconds= */ 0.4, /* decay_factor= */ 2.0));
 });
 
 #endif /* ECHO_PEDAL_H */

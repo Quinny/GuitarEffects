@@ -39,7 +39,7 @@ class WaveShaperPedal : public Pedal {
                   .tweak_amount = 0.1},
         PedalKnob{.name = "period_multiplier",
                   .value = period_multiplier_,
-                  .tweak_amount = 0.5},
+                  .tweak_amount = 1.0},
     };
     return info;
   }
@@ -72,7 +72,7 @@ class WaveShaperPedal : public Pedal {
  private:
   int curve_points_ = 4096;
   double amplitude_multiplier_ = 0.7;
-  double period_multiplier_ = 5.0;
+  double period_multiplier_ = 12.0;
   WaveShaper wave_shaper_{[](SignalType x) { return x; }, curve_points_};
 };
 

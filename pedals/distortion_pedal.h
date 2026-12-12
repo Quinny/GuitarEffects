@@ -17,10 +17,17 @@
 #include "q/fx/biquad.hpp"
 #include "signal_type.h"
 
+// Standard guitar distortion topology:
+//   input -> pre-highpass (~100 Hz to prevent low-end mud)
+//         -> asymmetric soft-clipping waveshaper
+//         -> post-clipping tone lowpass
+//         -> output level
 class DistortionPedal : public PedalBase<DistortionPedal> {
  public:
   SignalType Transform(SignalType signal) override {
-    return lowpass_(wave_shaper_(bandpass_(signal)));
+    const SignalType tightened = pre_highpass_(signal);
+    const SignalType clipped = wave_shaper_(tightened);
+    return static_cast<SignalType>(lowpass_(clipped) * level_);
   }
 
   void SetSampleRate(std::uint32_t sample_rate) override {
@@ -28,9 +35,9 @@ class DistortionPedal : public PedalBase<DistortionPedal> {
       return;
     }
     sample_rate_ = sample_rate;
-    frequency_hz_ = std::clamp(frequency_hz_, 20.0, sample_rate_ * 0.45);
-    bandpass_.config(frequency_hz_, sample_rate_);
-    lowpass_.config(frequency_hz_, sample_rate_);
+    frequency_hz_ = std::clamp(frequency_hz_, 200.0, sample_rate_ * 0.45);
+    pre_highpass_.config(100.0, sample_rate_, 0.707);
+    lowpass_.config(frequency_hz_, sample_rate_, 0.707);
   }
 
   PedalInfo Describe() override {
@@ -38,9 +45,10 @@ class DistortionPedal : public PedalBase<DistortionPedal> {
     info.name = "Distortion";
 
     info.knobs = {
-        PedalKnob{.name = "drive", .value = drive_, .tweak_amount = 0.5},
+        PedalKnob{.name = "drive", .value = drive_, .tweak_amount = 2.0},
         PedalKnob{
-            .name = "frequency_hz", .value = frequency_hz_, .tweak_amount = 50},
+            .name = "frequency_hz", .value = frequency_hz_, .tweak_amount = 200},
+        PedalKnob{.name = "level", .value = level_, .tweak_amount = 0.1},
         PedalKnob{.name = "curve_sample",
                   .value = curve_sample_,
                   .tweak_amount = 100},
@@ -53,22 +61,19 @@ class DistortionPedal : public PedalBase<DistortionPedal> {
       return;
     }
     bool rebuild_curve = false;
-    bool update_filters = false;
     if (pedal_knob.name == "drive") {
-      drive_ = std::clamp(pedal_knob.value, 0.1, 100.0);
+      drive_ = std::clamp(pedal_knob.value, 1.0, 100.0);
       rebuild_curve = true;
     } else if (pedal_knob.name == "frequency_hz") {
-      frequency_hz_ = std::clamp(pedal_knob.value, 20.0, sample_rate_ * 0.45);
-      update_filters = true;
+      frequency_hz_ = std::clamp(pedal_knob.value, 200.0, sample_rate_ * 0.45);
+      lowpass_.config(frequency_hz_, sample_rate_, 0.707);
+    } else if (pedal_knob.name == "level") {
+      level_ = std::clamp(pedal_knob.value, 0.0, 2.0);
     } else if (pedal_knob.name == "curve_sample") {
       curve_sample_ = std::clamp(pedal_knob.value, 16.0, 65536.0);
       rebuild_curve = true;
     }
 
-    if (update_filters) {
-      bandpass_.config(frequency_hz_, sample_rate_);
-      lowpass_.config(frequency_hz_, sample_rate_);
-    }
     if (rebuild_curve) {
       wave_shaper_ = {[this](SignalType x) { return NonLinearity(x); },
                       static_cast<int>(curve_sample_)};
@@ -77,16 +82,21 @@ class DistortionPedal : public PedalBase<DistortionPedal> {
 
  private:
   SignalType NonLinearity(SignalType x) const {
+    // Mild asymmetric soft-clipping produces richer tube-like even harmonics.
     const double driven = static_cast<double>(x) * drive_;
-    return static_cast<SignalType>(driven / (1.0 + std::abs(driven)));
+    const double shaped =
+        driven >= 0.0 ? (driven / (1.0 + driven))
+                      : (driven / (1.0 - 0.7 * driven));
+    return static_cast<SignalType>(std::clamp(shaped, -1.0, 1.0));
   }
 
-  double frequency_hz_ = 1000;
-  double drive_ = 5.0;
+  double frequency_hz_ = 3500;
+  double drive_ = 20.0;
+  double level_ = 0.7;
   double curve_sample_ = 4096;
 
-  cycfi::q::bandpass_csg bandpass_{frequency_hz_, 44100};
-  cycfi::q::lowpass lowpass_{frequency_hz_, 44100};
+  cycfi::q::highpass pre_highpass_{100.0, 44100, 0.707};
+  cycfi::q::lowpass lowpass_{frequency_hz_, 44100, 0.707};
   WaveShaper wave_shaper_{[this](SignalType x) { return NonLinearity(x); },
                           static_cast<int>(curve_sample_)};
 };

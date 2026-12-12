@@ -3,23 +3,42 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+
+#include "q/support/base.hpp"
+#include "q/support/frequency.hpp"
+#include "q/support/literals.hpp"
 
 #include "pedal.h"
 #include "pedal_registry.h"
+#include "q/fx/biquad.hpp"
+#include "q/fx/envelope.hpp"
 #include "signal_type.h"
 
-// A pedal which produces a saw tooth like wave form.
-//
-// https://en.wikipedia.org/wiki/Sawtooth_wave
+// A pedal which shapes the guitar waveform into a bright sawtooth-like synth
+// wave while tracking the player's envelope dynamics.
 class SawtoothPedal : public PedalBase<SawtoothPedal> {
 public:
   SignalType Transform(SignalType signal) override {
-    // If the signal is moving away from zero let it continue, otherwise drop
-    // it to create a sawtooth edge, blended with the dry signal.
-    const SignalType shaped =
-        std::abs(signal) > std::abs(last_frame_) ? signal : 0.0f;
-    last_frame_ = signal;
+    const float env = envelope_(std::abs(signal));
+    // Normalize by current envelope so sawtooth shaping works consistently
+    // across quiet and loud picking without amplifying idle noise.
+    const float denom = std::max(env, 0.02f);
+    const float norm = std::clamp(signal / denom, -1.0f, 1.0f);
+    const float saw =
+        norm >= 0.0f ? (2.0f * norm - 1.0f) : (2.0f * norm + 1.0f);
+    const float shaped = tone_lowpass_(saw * env);
     return static_cast<SignalType>(mix_ * shaped + (1.0 - mix_) * signal);
+  }
+
+  void SetSampleRate(std::uint32_t sample_rate) override {
+    if (sample_rate == 0) {
+      return;
+    }
+    sample_rate_ = sample_rate;
+    envelope_.config(0.002, 0.15, sample_rate_);
+    tone_lowpass_.config(std::min(5500.0, sample_rate_ * 0.45), sample_rate_,
+                         0.707);
   }
 
   PedalInfo Describe() override {
@@ -38,7 +57,8 @@ public:
   }
 
 private:
-  SignalType last_frame_ = 0.0f;
+  cycfi::q::envelope_follower envelope_{0.002, 0.15, 44100};
+  cycfi::q::lowpass tone_lowpass_{5500.0, 44100, 0.707};
   double mix_ = 1.0;
 };
 

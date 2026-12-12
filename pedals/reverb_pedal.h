@@ -19,16 +19,16 @@ class ReverbPedal : public PedalBase<ReverbPedal> {
 public:
   ReverbPedal(double delay_seconds, double delay_blend)
       : delay_seconds_(std::clamp(delay_seconds, 0.01, 1.0)),
-        delay_blend_(std::clamp(delay_blend, 0.0, 0.9)) {
+        delay_blend_(std::clamp(delay_blend, 0.0, 1.0)) {
     RebuildCombs();
     ConfigureAllpasses();
   }
 
   SignalType Transform(SignalType signal) override {
-    const double feedback = std::clamp(delay_blend_, 0.0, 0.88);
     double comb_sum = 0.0;
     for (auto& comb : combs_) {
-      comb_sum += comb.Process(signal, static_cast<SignalType>(feedback));
+      comb_sum += comb.Process(signal, static_cast<SignalType>(decay_),
+                               static_cast<SignalType>(damping_));
     }
 
     SignalType wet = static_cast<SignalType>(comb_sum * 0.25);
@@ -59,6 +59,8 @@ public:
             .name = "seconds", .value = delay_seconds_, .tweak_amount = 0.01},
         PedalKnob{
             .name = "delay_blend", .value = delay_blend_, .tweak_amount = 0.1},
+        PedalKnob{.name = "decay", .value = decay_, .tweak_amount = 0.05},
+        PedalKnob{.name = "damping", .value = damping_, .tweak_amount = 0.1},
         PedalKnob{
             .name = "allpass_hz", .value = allpass_hz_, .tweak_amount = 100},
         PedalKnob{.name = "q", .value = q_, .tweak_amount = 0.1},
@@ -75,7 +77,11 @@ public:
       delay_seconds_ = std::clamp(knob.value, 0.01, 1.0);
       RebuildCombs();
     } else if (knob.name == "delay_blend") {
-      delay_blend_ = std::clamp(knob.value, 0.0, 0.9);
+      delay_blend_ = std::clamp(knob.value, 0.0, 1.0);
+    } else if (knob.name == "decay") {
+      decay_ = std::clamp(knob.value, 0.0, 0.92);
+    } else if (knob.name == "damping") {
+      damping_ = std::clamp(knob.value, 0.0, 0.9);
     } else if (knob.name == "allpass_hz") {
       allpass_hz_ = std::clamp(knob.value, 20.0, sample_rate_ * 0.45);
       ConfigureAllpasses();
@@ -90,17 +96,20 @@ private:
     void Resize(std::size_t samples) {
       buffer.assign(std::max<std::size_t>(1, samples), 0.0f);
       index = 0;
+      filter_store = 0.0f;
     }
 
-    SignalType Process(SignalType input, SignalType feedback) {
+    SignalType Process(SignalType input, SignalType feedback, SignalType damp) {
       const SignalType delayed = buffer[index];
-      buffer[index] = input + delayed * feedback;
+      filter_store = delayed * (1.0f - damp) + filter_store * damp;
+      buffer[index] = input + filter_store * feedback;
       index = (index + 1) % buffer.size();
       return delayed;
     }
 
     std::vector<SignalType> buffer;
     std::size_t index = 0;
+    SignalType filter_store = 0.0f;
   };
 
   void RebuildCombs() {
@@ -120,6 +129,8 @@ private:
 
   double delay_seconds_;
   double delay_blend_;
+  double decay_ = 0.8;
+  double damping_ = 0.35;
   double allpass_hz_ = 1200;
   double q_ = 0.7;
   std::array<FeedbackComb, 4> combs_;
@@ -131,7 +142,7 @@ private:
 
 REGISTER_PEDAL("Reverb", []() {
   return std::unique_ptr<Pedal>(
-      new ReverbPedal(/* delay_seconds =*/0.045, /* delay_blend= */ 0.5));
+      new ReverbPedal(/* delay_seconds =*/0.045, /* delay_blend= */ 0.35));
 });
 
 #endif /* REVERB_PEDAL_H */
