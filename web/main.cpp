@@ -6,6 +6,7 @@
 #include <string>
 
 #include "audio_transformer.h"
+#include "button_service.h"
 #include "crow.h"
 #include "playback.h"
 #include "web/handlers.h"
@@ -18,6 +19,7 @@ int main(int argc, char* argv[]) {
   PedalBoard pedal_board;
   AudioDeviceManager device_manager("devices.txt");
   SignalStreamHandler signal_stream_handler(/* broadcast_hz= */ 45);
+  ButtonService button_service;
 
   ActivePedalHandler active_pedal_handler(&pedal_board);
   CROW_ROUTE(app, "/active_pedals")(active_pedal_handler);
@@ -118,6 +120,8 @@ int main(int argc, char* argv[]) {
                       initial_devices.second, on_reconfigured);
   device_manager.AttachTransformer(&at);
   signal_stream_handler.Start(&at.signal_tap());
+  button_service.Start(pedal_board,
+                       [&updates_handler]() { updates_handler.OnUpdate(); });
   at.Start();
 
   if (!in_debug_mode) {
@@ -125,6 +129,7 @@ int main(int argc, char* argv[]) {
   }
 
   app.port(in_debug_mode ? 8080 : 80).run();
+  button_service.Stop();
   signal_stream_handler.Stop();
   at.Stop();
   return 0;

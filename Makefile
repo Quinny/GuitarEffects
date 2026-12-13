@@ -22,7 +22,7 @@ ifeq ($(UNAME), Linux)
 	# doesn't appear to cause issues.
 	COMPILE_FLAGS += -Wno-psabi
 	# Linux and OSX spell RtAudio differently for some maddening reason.
-	COMPILE_FLAGS += -lrtaudio
+	COMPILE_FLAGS += -lrtaudio -lgpiod
 endif
 ifeq ($(UNAME), Darwin)
 	COMPILE_FLAGS += -Wno-enum-constexpr-conversion -Wno-c99-designator \
@@ -50,8 +50,8 @@ bin/RtAudio.o: rtaudio/RtAudio.cpp rtaudio/RtAudio.h | makedir
 plot: plot.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
 	${COMPILER} plot.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} ${MATPLOT_FLAGS} -o ./bin/plot
 
-server: web/main.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
-	${COMPILER} web/main.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/server
+server: web/main.cpp button_service.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} web/main.cpp button_service.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/server
 
 record: record.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
 	${COMPILER} record.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/record
