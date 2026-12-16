@@ -19,6 +19,10 @@
 // Compresses the input signal.
 class CompressorPedal : public PedalBase<CompressorPedal> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kDynamicsAndPitch;
+  }
+
   CompressorPedal(double attack_seconds, double release_seconds)
       : attack_seconds_(std::clamp(attack_seconds, 0.001, 5.0)),
         release_seconds_(std::clamp(release_seconds, 0.001, 5.0)),
@@ -92,9 +96,12 @@ class CompressorPedal : public PedalBase<CompressorPedal> {
   cycfi::q::envelope_follower envelope_tracker_;
 };
 
-REGISTER_PEDAL("Compressor", []() {
-  return std::unique_ptr<Pedal>(new CompressorPedal(
-      /* attack_seconds= */ 0.01, /* release_seconds= */ 0.15));
-});
+REGISTER_PEDAL(
+    "Compressor",
+    []() {
+      return std::unique_ptr<Pedal>(new CompressorPedal(
+          /* attack_seconds= */ 0.01, /* release_seconds= */ 0.15));
+    },
+    PedalCategory::kDynamicsAndPitch);
 
 #endif /* COMPRESSOR_PEDAL_H */

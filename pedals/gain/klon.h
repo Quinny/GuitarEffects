@@ -28,6 +28,10 @@ class KlonPedal : public PedalBase<KlonPedal> {
  public:
   KlonPedal() { UpdateParameters(); }
 
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   SignalType Transform(SignalType signal) override {
     if (!std::isfinite(signal)) {
       return 0.0f;
@@ -159,7 +163,9 @@ class KlonPedal : public PedalBase<KlonPedal> {
   cycfi::q::highshelf treble_shelf_{0.0, 650.0, 44100, 0.707};
 };
 
-REGISTER_PEDAL("Klon",
-               []() { return std::unique_ptr<Pedal>(new KlonPedal()); });
+REGISTER_PEDAL(
+    "Klon",
+    []() { return std::unique_ptr<Pedal>(new KlonPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* KLON_PEDAL_H */

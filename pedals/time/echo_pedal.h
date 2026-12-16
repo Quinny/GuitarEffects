@@ -18,6 +18,10 @@
 // signal back into the buffer instead of overwriting with the input.
 class EchoPedal : public PedalBase<EchoPedal> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kTimeAndSpace;
+  }
+
   EchoPedal(double echo_seconds, double decay_factor)
       : echo_seconds_(std::clamp(echo_seconds, 0.001, 5.0)),
         decay_factor_(std::clamp(decay_factor, 1.05, 20.0)) {
@@ -86,9 +90,12 @@ class EchoPedal : public PedalBase<EchoPedal> {
   std::vector<SignalType> echo_buffer_;
 };
 
-REGISTER_PEDAL("Echo", []() {
-  return std::unique_ptr<Pedal>(
-      new EchoPedal(/* echo_seconds= */ 0.4, /* decay_factor= */ 2.0));
-});
+REGISTER_PEDAL(
+    "Echo",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new EchoPedal(/* echo_seconds= */ 0.4, /* decay_factor= */ 2.0));
+    },
+    PedalCategory::kTimeAndSpace);
 
 #endif /* ECHO_PEDAL_H */

@@ -23,6 +23,10 @@ class FuzzPedal : public PedalBase<FuzzPedal> {
  public:
   FuzzPedal() { ConfigureFilters(); }
 
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   SignalType Transform(SignalType signal) override {
     // 1. Tighten sub-bass before fuzz so low strings don't turn muddy.
     const double cleaned = pre_highpass_(signal);
@@ -94,7 +98,9 @@ class FuzzPedal : public PedalBase<FuzzPedal> {
   cycfi::q::lowpass tone_lowpass_{3800.0, 44100, 0.707};
 };
 
-REGISTER_PEDAL("Fuzz",
-               []() { return std::unique_ptr<Pedal>(new FuzzPedal()); });
+REGISTER_PEDAL(
+    "Fuzz",
+    []() { return std::unique_ptr<Pedal>(new FuzzPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* FUZZ_PEDAL_H */

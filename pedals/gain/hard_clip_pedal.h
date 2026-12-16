@@ -15,6 +15,10 @@
 // A pedal which produces a "hard clip" effect. This limits the amplitude of the input signal to a maximum value.
 class HardClipPedal : public PedalBase<HardClipPedal> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   HardClipPedal(double clip_level)
       : clip_level_(std::clamp(clip_level, 0.0, 1.0)) {}
 
@@ -43,8 +47,11 @@ class HardClipPedal : public PedalBase<HardClipPedal> {
   SignalType clip_level_;
 };
 
-REGISTER_PEDAL("HardClip", []() {
-  return std::unique_ptr<Pedal>(new HardClipPedal(/* clip_level = */ 0.5));
-});
+REGISTER_PEDAL(
+    "HardClip",
+    []() {
+      return std::unique_ptr<Pedal>(new HardClipPedal(/* clip_level = */ 0.5));
+    },
+    PedalCategory::kGainAndDirt);
 
 #endif /* HARD_CLIP_PEDAL_H */

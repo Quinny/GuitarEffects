@@ -7,7 +7,7 @@
 
 #include "pedal.h"
 #include "pedal_registry.h"
-#include "pedals/filter_pedal.h"
+#include "pedals/utility/filter_pedal.h"
 #include "q/fx/biquad.hpp"
 
 // A pedal which applies a basic lowpass filter to the input.
@@ -16,7 +16,9 @@ class LowpassPedal : public FilterPedal<cycfi::q::lowpass> {
   std::string GetName() override { return "LowpassFilter"; }
 };
 
-REGISTER_PEDAL("LowpassFilter",
-               []() { return std::unique_ptr<Pedal>(new LowpassPedal()); });
+REGISTER_PEDAL(
+    "LowpassFilter",
+    []() { return std::unique_ptr<Pedal>(new LowpassPedal()); },
+    PedalCategory::kAmpCabAndUtility);
 
 #endif /* LOWPASS_PEDAL_H */

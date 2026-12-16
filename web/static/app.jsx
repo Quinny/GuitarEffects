@@ -250,6 +250,24 @@ class ConnectPhoneControl extends React.Component {
   }
 }
 
+const PEDAL_CATEGORIES = [
+  { id: 'All', label: 'All', accent: '#adb5bd' },
+  { id: 'Dynamics & Pitch', label: 'Dynamics & Pitch', accent: '#3498db' },
+  { id: 'Gain & Dirt', label: 'Gain & Dirt', accent: '#e74c3c' },
+  { id: 'Modulation', label: 'Modulation', accent: '#9b59b6' },
+  { id: 'Time & Space', label: 'Time & Space', accent: '#00bc8c' },
+  { id: 'Amp, Cab & Utility', label: 'Amp, Cab & Utility', accent: '#f39c12' }
+];
+
+function getCategoryAccent(category) {
+  for (let i = 0; i < PEDAL_CATEGORIES.length; i++) {
+    if (PEDAL_CATEGORIES[i].id === category) {
+      return PEDAL_CATEGORIES[i].accent;
+    }
+  }
+  return '#adb5bd';
+}
+
 // A pedal which is available to be added as an active pedal.
 class AvailablePedal extends React.Component {
   constructor(props) {
@@ -263,23 +281,37 @@ class AvailablePedal extends React.Component {
   }
 
   render() {
+    const accent = getCategoryAccent(this.props.category);
     return (
-      <button className="btn btn-primary btn-sm" onClick={this.add}>
-        {this.props.name}
+      <button
+        type="button"
+        className="available-pedal-card"
+        style={{ borderLeftColor: accent }}
+        onClick={this.add}
+        title={'Add ' + this.props.name + ' (' + this.props.category + ')'}>
+        <span className="available-pedal-name">+ {this.props.name}</span>
+        <span className="available-pedal-badge" style={{ color: accent }}>
+          {this.props.category}
+        </span>
       </button>
     );
   }
 }
 
-// The list of pedals available to be added to the board.
+// The list of pedals available to be added to the board, organized by
+// signal-chain category tabs with a compact search filter.
 class AvailablePedalList extends React.Component {
   constructor(props) {
     super(props);
     this.state = {
       pedals: [],
+      selectedCategory: 'All',
+      searchQuery: '',
       temp: 0
     };
     this.queryTemp = this.queryTemp.bind(this);
+    this.onSearchChange = this.onSearchChange.bind(this);
+    this.clearSearch = this.clearSearch.bind(this);
     this.tempTimer = null;
     this.isMountedFlag = false;
   }
@@ -289,9 +321,18 @@ class AvailablePedalList extends React.Component {
     this.isMountedFlag = true;
     fetchJson('/available_pedals')
       .then((pedals) => {
-        if (this.isMountedFlag) {
-          this.setState({ pedals: pedals.slice().sort() });
+        if (!this.isMountedFlag) {
+          return;
         }
+        const normalized = (pedals || []).map((item) =>
+          typeof item === 'string'
+            ? { name: item, category: 'Amp, Cab & Utility' }
+            : {
+                name: item.name,
+                category: item.category || 'Amp, Cab & Utility'
+              }
+        );
+        this.setState({ pedals: normalized });
       })
       .catch((err) => console.error(err));
 
@@ -318,17 +359,118 @@ class AvailablePedalList extends React.Component {
       .catch((err) => console.error(err));
   }
 
+  selectCategory(categoryId) {
+    this.setState((prev) => ({
+      selectedCategory:
+        prev.selectedCategory === categoryId ? 'All' : categoryId
+    }));
+  }
+
+  onSearchChange(event) {
+    this.setState({ searchQuery: event.target.value });
+  }
+
+  clearSearch() {
+    this.setState({ searchQuery: '' });
+  }
+
   render() {
-    const availablePedals = this.state.pedals.map((pedal) => (
-      <AvailablePedal key={pedal} name={pedal} />
+    const query = this.state.searchQuery.trim().toLowerCase();
+    const searchMatched = query
+      ? this.state.pedals.filter(
+          (p) =>
+            p.name.toLowerCase().indexOf(query) !== -1 ||
+            p.category.toLowerCase().indexOf(query) !== -1
+        )
+      : this.state.pedals;
+
+    const counts = { All: searchMatched.length };
+    for (let i = 0; i < searchMatched.length; i++) {
+      const cat = searchMatched[i].category;
+      counts[cat] = (counts[cat] || 0) + 1;
+    }
+
+    const visiblePedals =
+      this.state.selectedCategory === 'All'
+        ? searchMatched
+        : searchMatched.filter(
+            (p) => p.category === this.state.selectedCategory
+          );
+
+    const tabs = PEDAL_CATEGORIES.map((cat) => {
+      const isActive = this.state.selectedCategory === cat.id;
+      const count = counts[cat.id] || 0;
+      return (
+        <button
+          key={cat.id}
+          type="button"
+          className={'pedal-category-tab' + (isActive ? ' active' : '')}
+          style={{
+            borderBottomColor: cat.accent,
+            borderColor: isActive ? cat.accent : undefined
+          }}
+          onClick={() => this.selectCategory(cat.id)}>
+          {cat.id !== 'All' && (
+            <span
+              className="pedal-category-dot"
+              style={{ backgroundColor: cat.accent }}
+            />
+          )}
+          <span>{cat.label}</span>
+          <span className="pedal-category-count">({count})</span>
+        </button>
+      );
+    });
+
+    const availablePedals = visiblePedals.map((pedal) => (
+      <AvailablePedal
+        key={pedal.name}
+        name={pedal.name}
+        category={pedal.category}
+      />
     ));
 
     return (
-      <div className="available-pedal-list" align="center">
-        {availablePedals}
-        <button className="btn btn-secondary btn-sm" type="button">
-          {this.state.temp} °C
-        </button>
+      <div className="available-pedal-list pedal-picker">
+        <div className="pedal-picker-toolbar">
+          <div className="pedal-category-tabs" role="tablist">
+            {tabs}
+          </div>
+          <div className="pedal-picker-controls">
+            <div className="pedal-search-wrap">
+              <input
+                type="text"
+                className="form-control form-control-sm pedal-search-input"
+                placeholder="Filter pedals..."
+                aria-label="Filter pedals"
+                value={this.state.searchQuery}
+                onChange={this.onSearchChange}
+              />
+              {this.state.searchQuery && (
+                <button
+                  type="button"
+                  className="pedal-search-clear"
+                  aria-label="Clear filter"
+                  onClick={this.clearSearch}>
+                  &times;
+                </button>
+              )}
+            </div>
+            <span
+              className="badge badge-secondary py-2 px-2"
+              title="Device core temperature">
+              {this.state.temp} °C
+            </span>
+          </div>
+        </div>
+
+        {availablePedals.length > 0 ? (
+          <div className="available-pedal-grid">{availablePedals}</div>
+        ) : (
+          <div className="text-muted small text-center py-2">
+            No pedals match this filter.
+          </div>
+        )}
       </div>
     );
   }
@@ -491,10 +633,22 @@ class ActivePedal extends React.Component {
       />
     ));
 
+    const accent = getCategoryAccent(this.props.category);
+
     return (
       <div className="active-pedal">
         <h4 className="card-title">
           {this.props.name}
+          {!this.props.summary && this.props.category && (
+            <span
+              className="active-pedal-category-badge ml-2"
+              style={{
+                color: accent,
+                borderColor: accent
+              }}>
+              {this.props.category}
+            </span>
+          )}
           {this.props.summary && (
             <span className="h6 d-inline-block card-subtitle text-muted float-right margin-top">
               #{this.props.index}
@@ -721,39 +875,53 @@ class PedalBoard extends React.Component {
   }
 
   render() {
-    const fullView = this.state.pedals.map((pedal, index) => (
-      <div className="row mb-3" key={'full-' + index + '-' + pedal.name}>
-        <div className="col-md-8 offset-md-2 col-12">
-          <div className="card">
+    const fullView = this.state.pedals.map((pedal, index) => {
+      const accent = getCategoryAccent(pedal.category);
+      return (
+        <div className="row mb-3" key={'full-' + index + '-' + pedal.name}>
+          <div className="col-md-8 offset-md-2 col-12">
+            <div
+              className="card"
+              style={{ borderLeft: '3px solid ' + accent }}>
+              <div className="card-body">
+                <ActivePedal
+                  name={pedal.name}
+                  category={pedal.category}
+                  state={pedal.state}
+                  knobs={pedal.knobs}
+                  index={index}
+                  summary={false}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    });
+
+    const summaryView = this.state.pedals.map((pedal, index) => {
+      const accent = getCategoryAccent(pedal.category);
+      return (
+        <div
+          className="col-auto mb-3"
+          key={'summary-' + index + '-' + pedal.name}>
+          <div
+            className="card"
+            style={{ borderTop: '3px solid ' + accent }}>
             <div className="card-body">
               <ActivePedal
                 name={pedal.name}
+                category={pedal.category}
                 state={pedal.state}
                 knobs={pedal.knobs}
                 index={index}
-                summary={false}
+                summary={true}
               />
             </div>
           </div>
         </div>
-      </div>
-    ));
-
-    const summaryView = this.state.pedals.map((pedal, index) => (
-      <div className="col-auto mb-3" key={'summary-' + index + '-' + pedal.name}>
-        <div className="card">
-          <div className="card-body">
-            <ActivePedal
-              name={pedal.name}
-              state={pedal.state}
-              knobs={pedal.knobs}
-              index={index}
-              summary={true}
-            />
-          </div>
-        </div>
-      </div>
-    ));
+      );
+    });
 
     return (
       <div>

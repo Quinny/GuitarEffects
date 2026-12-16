@@ -11,6 +11,10 @@
 // A pedal which "boosts" the input signal by a given factor.
 class BoostPedal : public PedalBase<BoostPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kAmpCabAndUtility;
+  }
+
   SignalType Transform(SignalType signal) override {
     return static_cast<SignalType>(signal * boost_);
   }
@@ -34,7 +38,9 @@ private:
   double boost_ = 1.0;
 };
 
-REGISTER_PEDAL("Boost",
-               []() { return std::unique_ptr<Pedal>(new BoostPedal()); });
+REGISTER_PEDAL(
+    "Boost",
+    []() { return std::unique_ptr<Pedal>(new BoostPedal()); },
+    PedalCategory::kAmpCabAndUtility);
 
 #endif /* BOOST_PEDAL_H */

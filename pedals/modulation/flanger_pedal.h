@@ -14,6 +14,10 @@
 // A pedal which modulates the delay amount using an LFO.
 class FlangerPedal : public PedalBase<FlangerPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kModulation;
+  }
+
   FlangerPedal(double delay_seconds, double delay_blend)
       : delay_seconds_(std::clamp(delay_seconds, 0.01, 2.0)),
         delay_blend_(std::clamp(delay_blend, 0.0, 1.0)) {
@@ -156,9 +160,12 @@ private:
   double slope_ = 0.0;
 };
 
-REGISTER_PEDAL("Flanger", []() {
-  return std::unique_ptr<Pedal>(
-      new FlangerPedal(/* delay_seconds =*/1, /* delay_blend= */ 0.7));
-});
+REGISTER_PEDAL(
+    "Flanger",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new FlangerPedal(/* delay_seconds =*/1, /* delay_blend= */ 0.7));
+    },
+    PedalCategory::kModulation);
 
 #endif /* FLANGER_PEDAL_H */

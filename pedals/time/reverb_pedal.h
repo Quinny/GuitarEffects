@@ -17,6 +17,10 @@
 // mutually non-harmonic delay times + 2 series all-pass filters.
 class ReverbPedal : public PedalBase<ReverbPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kTimeAndSpace;
+  }
+
   ReverbPedal(double delay_seconds, double delay_blend)
       : delay_seconds_(std::clamp(delay_seconds, 0.01, 1.0)),
         delay_blend_(std::clamp(delay_blend, 0.0, 1.0)) {
@@ -140,9 +144,12 @@ private:
   };
 };
 
-REGISTER_PEDAL("Reverb", []() {
-  return std::unique_ptr<Pedal>(
-      new ReverbPedal(/* delay_seconds =*/0.045, /* delay_blend= */ 0.35));
-});
+REGISTER_PEDAL(
+    "Reverb",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new ReverbPedal(/* delay_seconds =*/0.045, /* delay_blend= */ 0.35));
+    },
+    PedalCategory::kTimeAndSpace);
 
 #endif /* REVERB_PEDAL_H */

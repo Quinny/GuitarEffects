@@ -16,6 +16,10 @@
 // A pedal which allows for looping of WAV files on top of the input signal.
 class WavLooper : public PedalBase<WavLooper> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kAmpCabAndUtility;
+  }
+
   // The provided directory is where the pedal will look for files to load.
   explicit WavLooper(const std::string& directory) {
     const auto paths = GetAllWavFiles(directory);
@@ -133,8 +137,11 @@ class WavLooper : public PedalBase<WavLooper> {
   std::vector<AudioFile<SignalType>> loaded_files_;
 };
 
-REGISTER_PEDAL("WavLooper", []() {
-  return std::unique_ptr<Pedal>(new WavLooper("../pedals/wav_files/"));
-});
+REGISTER_PEDAL(
+    "WavLooper",
+    []() {
+      return std::unique_ptr<Pedal>(new WavLooper("../pedals/wav_files/"));
+    },
+    PedalCategory::kAmpCabAndUtility);
 
 #endif /* WAV_LOOPER_H */

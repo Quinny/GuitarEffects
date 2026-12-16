@@ -19,6 +19,10 @@
 // wave while tracking the player's envelope dynamics.
 class SawtoothPedal : public PedalBase<SawtoothPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   SignalType Transform(SignalType signal) override {
     const float env = envelope_(std::abs(signal));
     // Normalize by current envelope so sawtooth shaping works consistently
@@ -62,7 +66,9 @@ private:
   double mix_ = 1.0;
 };
 
-REGISTER_PEDAL("Sawtooth",
-               []() { return std::unique_ptr<Pedal>(new SawtoothPedal()); });
+REGISTER_PEDAL(
+    "Sawtooth",
+    []() { return std::unique_ptr<Pedal>(new SawtoothPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* SAWTOOTH_PEDAL_H */

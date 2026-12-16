@@ -92,6 +92,7 @@ public:
     pedals.reserve(pedals_.size());
     for (const auto& pedal : pedals_) {
       pedals.push_back(pedal->Describe());
+      pedals.back().category = pedal->Category();
       pedals.back().state = pedal->State();
     }
     return pedals;

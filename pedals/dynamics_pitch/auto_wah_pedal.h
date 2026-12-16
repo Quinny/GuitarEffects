@@ -18,6 +18,10 @@ class AutoWahPedal : public PedalBase<AutoWahPedal> {
 public:
   AutoWahPedal() { ReconfigureFilters(min_frequency_); }
 
+  std::string Category() const override {
+    return PedalCategory::kDynamicsAndPitch;
+  }
+
   SignalType Transform(SignalType signal) override {
     const float abs_s = std::abs(signal);
     const float fast_env = fast_envelope_(abs_s);
@@ -146,7 +150,9 @@ private:
   unsigned int sample_counter_ = 0;
 };
 
-REGISTER_PEDAL("AutoWah",
-               []() { return std::unique_ptr<Pedal>(new AutoWahPedal()); });
+REGISTER_PEDAL(
+    "AutoWah",
+    []() { return std::unique_ptr<Pedal>(new AutoWahPedal()); },
+    PedalCategory::kDynamicsAndPitch);
 
 #endif /* AUTO_WAH_PEDAL_H */

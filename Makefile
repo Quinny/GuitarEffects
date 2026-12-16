@@ -37,7 +37,8 @@ ifeq ($(UNAME), Darwin)
 	endif
 endif
 
-HEADERS = $(wildcard *.h fx/*.h pedals/*.h web/*.h)
+HEADERS = $(wildcard *.h fx/*.h pedals/*.h pedals/*/*.h web/*.h)
+PEDAL_SRCS = $(wildcard pedals/*.cpp pedals/*/*.cpp)
 
 all: makedir record server
 
@@ -47,11 +48,11 @@ makedir:
 bin/RtAudio.o: rtaudio/RtAudio.cpp rtaudio/RtAudio.h | makedir
 	${COMPILER} -c rtaudio/RtAudio.cpp -O3 -std=c++17 -w -D__MACOSX_CORE__ -o bin/RtAudio.o
 
-plot: plot.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
-	${COMPILER} plot.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} ${MATPLOT_FLAGS} -o ./bin/plot
+plot: plot.cpp $(PEDAL_SRCS) $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} plot.cpp $(PEDAL_SRCS) ${EXTRA_OBJS} ${COMPILE_FLAGS} ${MATPLOT_FLAGS} -o ./bin/plot
 
-server: web/main.cpp button_service.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
-	${COMPILER} web/main.cpp button_service.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/server
+server: web/main.cpp button_service.cpp $(PEDAL_SRCS) $(HEADERS) $(EXTRA_OBJS) | makedir
+	${COMPILER} web/main.cpp button_service.cpp $(PEDAL_SRCS) ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/server
 
 record: record.cpp $(HEADERS) $(EXTRA_OBJS) | makedir
 	${COMPILER} record.cpp ${EXTRA_OBJS} ${COMPILE_FLAGS} -o ./bin/record

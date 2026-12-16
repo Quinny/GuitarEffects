@@ -14,6 +14,10 @@
 // Dual-overlapping Hann-windowed reverse delay for click-free reverse echoes.
 class ReverseDelayPedal : public PedalBase<ReverseDelayPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kTimeAndSpace;
+  }
+
   ReverseDelayPedal(double delay_seconds, double delay_blend)
       : delay_seconds_(std::clamp(delay_seconds, 0.02, 5.0)),
         delay_blend_(std::clamp(delay_blend, 0.0, 1.0)) {
@@ -110,9 +114,13 @@ private:
   std::vector<SignalType> delay_buffer_;
 };
 
-REGISTER_PEDAL("ReverseDelay", []() {
-  return std::unique_ptr<Pedal>(
-      new ReverseDelayPedal(/* delay_seconds =*/0.5, /* delay_blend= */ 0.7));
-});
+REGISTER_PEDAL(
+    "ReverseDelay",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new ReverseDelayPedal(/* delay_seconds =*/0.5,
+                                /* delay_blend= */ 0.7));
+    },
+    PedalCategory::kTimeAndSpace);
 
 #endif /* REVERSE_DELAY_PEDAL_H */

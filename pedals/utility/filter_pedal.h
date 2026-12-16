@@ -11,6 +11,10 @@
 // A base class for standard filtering pedals (e.g. lowpass, bandpass, etc.).
 template <typename FilterType> class FilterPedal : public Pedal {
 public:
+  std::string Category() const override {
+    return PedalCategory::kAmpCabAndUtility;
+  }
+
   virtual std::string GetName() = 0;
 
   SignalType Transform(SignalType input) override { return filter_(input); }

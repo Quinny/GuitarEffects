@@ -1,6 +1,147 @@
-.available-pedal-list button {
-  margin-left: 5px;
-  margin-bottom: 5px;
+.pedal-picker {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+.pedal-picker-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pedal-category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.pedal-category-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background-color: #262626;
+  color: #d0d0d0;
+  border: 1px solid #3d3d3d;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.pedal-category-tab:hover {
+  background-color: #323232;
+  color: #ffffff;
+}
+
+.pedal-category-tab.active {
+  background-color: #343a40;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pedal-category-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pedal-category-count {
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+
+.pedal-picker-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pedal-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pedal-search-input {
+  width: 170px;
+  padding-right: 24px;
+}
+
+.pedal-search-clear {
+  position: absolute;
+  right: 6px;
+  background: transparent;
+  border: none;
+  color: #aaa;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.pedal-search-clear:hover {
+  color: #fff;
+}
+
+.available-pedal-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.available-pedal-card {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background-color: #2b2b2b;
+  color: #f8f9fa;
+  border: 1px solid #3f3f3f;
+  border-left-width: 3px;
+  border-radius: 5px;
+  padding: 6px 11px;
+  min-width: 128px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, transform 0.08s ease, border-color 0.12s ease;
+}
+
+.available-pedal-card:hover {
+  background-color: #363636;
+  border-color: #5a5a5a;
+}
+
+.available-pedal-card:active {
+  transform: translateY(1px);
+}
+
+.available-pedal-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.available-pedal-badge {
+  font-size: 0.68rem;
+  margin-top: 2px;
+  opacity: 0.85;
+}
+
+.active-pedal-category-badge {
+  font-size: 0.7rem;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  vertical-align: middle;
 }
 
 .device-selector select {

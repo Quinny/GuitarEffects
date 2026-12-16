@@ -15,6 +15,10 @@
 // Uses a dual-tap circular buffer with Hann crossfading to avoid wrap clicks.
 class PitchShiftPedal : public PedalBase<PitchShiftPedal> {
 public:
+  std::string Category() const override {
+    return PedalCategory::kDynamicsAndPitch;
+  }
+
   PitchShiftPedal(double shift_factor, double buffer_size_seconds)
       : shift_factor_(std::clamp(shift_factor, 0.25, 4.0)),
         buffer_size_seconds_(std::clamp(buffer_size_seconds, 0.01, 2.0)) {
@@ -119,10 +123,13 @@ private:
   double read_index_ = 0.0;
 };
 
-REGISTER_PEDAL("PitchShift", []() {
-  return std::unique_ptr<Pedal>(
-      new PitchShiftPedal(/* shift_factor =*/1.5,
-                          /* buffer_size_seconds= */ 0.06));
-});
+REGISTER_PEDAL(
+    "PitchShift",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new PitchShiftPedal(/* shift_factor =*/1.5,
+                              /* buffer_size_seconds= */ 0.06));
+    },
+    PedalCategory::kDynamicsAndPitch);
 
 #endif /* PITCH_SHIFT_PEDAL_H */

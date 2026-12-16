@@ -2,7 +2,7 @@
 #define TANH_PEDAL_H
 
 #include "pedal_registry.h"
-#include "pedals/wave_shaper_pedal.h"
+#include "pedals/gain/wave_shaper_pedal.h"
 
 class TanhPedal : public WaveShaperPedal {
  public:
@@ -12,7 +12,9 @@ class TanhPedal : public WaveShaperPedal {
   SignalType Curve(SignalType x) override { return std::tanh(x); }
 };
 
-REGISTER_PEDAL("TanhPedal",
-               []() { return std::unique_ptr<Pedal>(new TanhPedal()); });
+REGISTER_PEDAL(
+    "TanhPedal",
+    []() { return std::unique_ptr<Pedal>(new TanhPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* TANH_PEDAL_H */

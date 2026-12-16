@@ -24,6 +24,10 @@
 //         -> output level
 class DistortionPedal : public PedalBase<DistortionPedal> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   SignalType Transform(SignalType signal) override {
     const SignalType tightened = pre_highpass_(signal);
     const SignalType clipped = wave_shaper_(tightened);
@@ -101,7 +105,9 @@ class DistortionPedal : public PedalBase<DistortionPedal> {
                           static_cast<int>(curve_sample_)};
 };
 
-REGISTER_PEDAL("Distortion",
-               []() { return std::unique_ptr<Pedal>(new DistortionPedal()); });
+REGISTER_PEDAL(
+    "Distortion",
+    []() { return std::unique_ptr<Pedal>(new DistortionPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* DISTORTION_PEDAL_H */

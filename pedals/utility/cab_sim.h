@@ -34,6 +34,10 @@ class CabSimPedal : public PedalBase<CabSimPedal> {
 
   CabSimPedal() { UpdateParameters(); }
 
+  std::string Category() const override {
+    return PedalCategory::kAmpCabAndUtility;
+  }
+
   SignalType Transform(SignalType signal) override {
     if (!std::isfinite(signal)) {
       return 0.0f;
@@ -272,7 +276,9 @@ class CabSimPedal : public PedalBase<CabSimPedal> {
   cycfi::q::lowpass rolloff_lp2_{4570.0, 44100, 1.3066};
 };
 
-REGISTER_PEDAL("CabSim",
-               []() { return std::unique_ptr<Pedal>(new CabSimPedal()); });
+REGISTER_PEDAL(
+    "CabSim",
+    []() { return std::unique_ptr<Pedal>(new CabSimPedal()); },
+    PedalCategory::kAmpCabAndUtility);
 
 #endif /* CAB_SIM_PEDAL_H */

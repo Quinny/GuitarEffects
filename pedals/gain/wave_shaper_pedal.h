@@ -11,6 +11,10 @@
 // A base class for pedals which apply a wave shaping operation.
 class WaveShaperPedal : public Pedal {
  public:
+  std::string Category() const override {
+    return PedalCategory::kGainAndDirt;
+  }
+
   virtual std::string GetName() = 0;
 
   // The curve function which will be used for the basis of shaping.

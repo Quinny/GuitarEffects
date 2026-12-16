@@ -17,6 +17,10 @@
 // prevent it from overpowering the actual input.
 class DelayPedal : public PedalBase<DelayPedal> {
  public:
+  std::string Category() const override {
+    return PedalCategory::kTimeAndSpace;
+  }
+
   DelayPedal(double delay_seconds, double delay_blend)
       : delay_seconds_(std::clamp(delay_seconds, 0.001, 5.0)),
         delay_blend_(std::clamp(delay_blend, 0.0, 1.0)) {
@@ -77,9 +81,12 @@ class DelayPedal : public PedalBase<DelayPedal> {
   std::vector<SignalType> delay_buffer_;
 };
 
-REGISTER_PEDAL("Delay", []() {
-  return std::unique_ptr<Pedal>(
-      new DelayPedal(/* delay_seconds =*/0.5, /* delay_blend= */ 0.2));
-});
+REGISTER_PEDAL(
+    "Delay",
+    []() {
+      return std::unique_ptr<Pedal>(
+          new DelayPedal(/* delay_seconds =*/0.5, /* delay_blend= */ 0.2));
+    },
+    PedalCategory::kTimeAndSpace);
 
 #endif /* DELAY_PEDAL_H */

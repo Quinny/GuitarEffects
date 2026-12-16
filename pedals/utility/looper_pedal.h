@@ -26,6 +26,10 @@ public:
 
   LooperPedal() { ReserveBuffer(); }
 
+  std::string Category() const override {
+    return PedalCategory::kAmpCabAndUtility;
+  }
+
   SignalType Transform(SignalType signal) override {
     switch (mode_) {
     case Mode::BYPASS:
@@ -130,7 +134,9 @@ private:
   Mode mode_ = Mode::BYPASS;
 };
 
-REGISTER_PEDAL("Looper",
-               []() { return std::unique_ptr<Pedal>(new LooperPedal()); });
+REGISTER_PEDAL(
+    "Looper",
+    []() { return std::unique_ptr<Pedal>(new LooperPedal()); },
+    PedalCategory::kAmpCabAndUtility);
 
 #endif /* LOOPER_PEDAL_H */

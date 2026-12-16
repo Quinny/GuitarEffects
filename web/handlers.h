@@ -370,11 +370,19 @@ private:
 class AvailablePedalHandler {
 public:
   crow::response operator()() const {
-    const auto pedal_names =
-        PedalRegistry::GetInstance().GetRegisteredPedalNames();
+    const auto available = PedalRegistry::GetInstance().GetAvailablePedals();
+
+    std::vector<crow::json::wvalue> items;
+    items.reserve(available.size());
+    for (const auto& entry : available) {
+      crow::json::wvalue item;
+      item["name"] = entry.name;
+      item["category"] = entry.category;
+      items.push_back(std::move(item));
+    }
 
     crow::json::wvalue response;
-    response = pedal_names;
+    response = std::move(items);
     return crow::response(response);
   }
 };

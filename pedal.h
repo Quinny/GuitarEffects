@@ -7,6 +7,35 @@
 
 #include "signal_type.h"
 
+namespace PedalCategory {
+inline constexpr const char* kDynamicsAndPitch = "Dynamics & Pitch";
+inline constexpr const char* kGainAndDirt = "Gain & Dirt";
+inline constexpr const char* kModulation = "Modulation";
+inline constexpr const char* kTimeAndSpace = "Time & Space";
+inline constexpr const char* kAmpCabAndUtility = "Amp, Cab & Utility";
+
+inline const std::vector<std::string>& Ordered() {
+  static const std::vector<std::string> kOrder = {
+      kDynamicsAndPitch,
+      kGainAndDirt,
+      kModulation,
+      kTimeAndSpace,
+      kAmpCabAndUtility,
+  };
+  return kOrder;
+}
+
+inline int OrderIndex(const std::string& category) {
+  const auto& order = Ordered();
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    if (order[i] == category) {
+      return static_cast<int>(i);
+    }
+  }
+  return static_cast<int>(order.size());
+}
+}  // namespace PedalCategory
+
 struct PedalKnob {
   std::string name;
   double value;
@@ -15,6 +44,7 @@ struct PedalKnob {
 
 struct PedalInfo {
   std::string name;
+  std::string category = PedalCategory::kAmpCabAndUtility;
   std::vector<PedalKnob> knobs;
   std::string state;
 };
@@ -38,6 +68,9 @@ public:
 
   virtual void AdjustKnob(const PedalKnob& /* knob */) {}
   virtual PedalInfo Describe() = 0;
+  virtual std::string Category() const {
+    return PedalCategory::kAmpCabAndUtility;
+  }
   virtual void SetSampleRate(std::uint32_t sample_rate) {
     if (sample_rate > 0) {
       sample_rate_ = sample_rate;

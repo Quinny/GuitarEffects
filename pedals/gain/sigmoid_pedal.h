@@ -2,7 +2,7 @@
 #define SIGMOID_PEDAL_H
 
 #include "pedal_registry.h"
-#include "pedals/wave_shaper_pedal.h"
+#include "pedals/gain/wave_shaper_pedal.h"
 
 class SigmoidPedal : public WaveShaperPedal {
  public:
@@ -12,7 +12,9 @@ class SigmoidPedal : public WaveShaperPedal {
   SignalType Curve(SignalType x) override { return (x / (1 + std::abs(x))); }
 };
 
-REGISTER_PEDAL("SigmoidPedal",
-               []() { return std::unique_ptr<Pedal>(new SigmoidPedal()); });
+REGISTER_PEDAL(
+    "SigmoidPedal",
+    []() { return std::unique_ptr<Pedal>(new SigmoidPedal()); },
+    PedalCategory::kGainAndDirt);
 
 #endif /* SIGMOID_PEDAL_H */
