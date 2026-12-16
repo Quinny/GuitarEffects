@@ -22,3 +22,63 @@
 .knob input {
   margin-left: 5px;
 }
+
+.connect-phone-wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.connect-phone-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.connect-phone-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 1050;
+  width: 310px;
+  text-align: left;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  border: 1px solid #444;
+}
+
+.connect-phone-qr {
+  display: block;
+  margin: 0 auto;
+  border-radius: 6px;
+}
+
+.connect-phone-url-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: #222;
+  border: 1px solid #3a3a3a;
+  border-radius: 4px;
+  padding: 5px 8px;
+}
+
+.connect-phone-url-link {
+  font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 575.98px) {
+  .connect-phone-popover {
+    position: fixed;
+    top: 72px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: calc(100vw - 24px);
+    max-width: 320px;
+  }
+}

@@ -14,6 +14,7 @@
 
 int main(int argc, char* argv[]) {
   const bool in_debug_mode = argc > 1 && std::strcmp(argv[1], "debug") == 0;
+  const int listen_port = in_debug_mode ? 8080 : 80;
 
   crow::SimpleApp app;
   PedalBoard pedal_board;
@@ -87,6 +88,9 @@ int main(int argc, char* argv[]) {
   TemperatureHandler temperature_handler;
   CROW_ROUTE(app, "/temp")(temperature_handler);
 
+  NetworkInfoHandler network_info_handler(listen_port);
+  CROW_ROUTE(app, "/api/network-info")(network_info_handler);
+
   CROW_ROUTE(app, "/<string>")(StaticFileHandler(static_file_handler));
 
   // Preload clean guitar demo riff so switching to "Pre-recorded Demo Riff"
@@ -128,7 +132,7 @@ int main(int argc, char* argv[]) {
     app.loglevel(crow::LogLevel::WARNING);
   }
 
-  app.port(in_debug_mode ? 8080 : 80).run();
+  app.port(listen_port).run();
   button_service.Stop();
   signal_stream_handler.Stop();
   at.Stop();

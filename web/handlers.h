@@ -9,9 +9,17 @@
 #include "web/pedal_board.h"
 #include "web/serializers.h"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -542,6 +550,115 @@ public:
     response["temp"] = temp_celcius;
     return response;
   }
+};
+
+class NetworkInfoHandler {
+public:
+  explicit NetworkInfoHandler(int port) : port_(port) {}
+
+  crow::response operator()() const {
+    const std::string mdns_host = ResolveMdnsHostname();
+    const std::string ip = ResolveLanIpv4();
+    const std::string port_suffix =
+        (port_ == 80) ? "" : (":" + std::to_string(port_));
+
+    crow::json::wvalue response;
+    response["hostname"] = mdns_host;
+    response["ip"] = ip;
+    response["url"] = "http://" + ip + port_suffix;
+    response["mdnsUrl"] = "http://" + mdns_host + port_suffix;
+    return response;
+  }
+
+private:
+  static std::string ResolveMdnsHostname() {
+    char host_buf[256] = {};
+    if (gethostname(host_buf, sizeof(host_buf) - 1) != 0 ||
+        host_buf[0] == '\0') {
+      return "localhost";
+    }
+    std::string host(host_buf);
+    static const std::string kLocalSuffix = ".local";
+    if (host.size() >= kLocalSuffix.size() &&
+        host.compare(host.size() - kLocalSuffix.size(), kLocalSuffix.size(),
+                     kLocalSuffix) == 0) {
+      return host;
+    }
+    const auto dot = host.find('.');
+    if (dot != std::string::npos) {
+      host = host.substr(0, dot);
+    }
+    if (host.empty() || host == "localhost") {
+      return "localhost";
+    }
+    return host + ".local";
+  }
+
+  static bool IsPreferredInterfaceName(const char* name) {
+    if (!name) {
+      return false;
+    }
+    return std::strncmp(name, "wlan", 4) == 0 ||
+           std::strncmp(name, "eth", 3) == 0 ||
+           std::strncmp(name, "en", 2) == 0;
+  }
+
+  static std::string ResolveLanIpv4() {
+    struct ifaddrs* raw_ifaddrs = nullptr;
+    if (getifaddrs(&raw_ifaddrs) != 0 || !raw_ifaddrs) {
+      return "127.0.0.1";
+    }
+    std::unique_ptr<struct ifaddrs, decltype(&freeifaddrs)> guard(
+        raw_ifaddrs, &freeifaddrs);
+
+    std::string fallback_non_link_local;
+    std::string fallback_any;
+
+    for (struct ifaddrs* ifa = raw_ifaddrs; ifa != nullptr;
+         ifa = ifa->ifa_next) {
+      if (!ifa->ifa_addr) {
+        continue;
+      }
+      if ((ifa->ifa_flags & IFF_UP) == 0 ||
+          (ifa->ifa_flags & IFF_LOOPBACK) != 0) {
+        continue;
+      }
+      if (ifa->ifa_addr->sa_family != AF_INET) {
+        continue;
+      }
+
+      char ip_buf[INET_ADDRSTRLEN] = {};
+      const auto* sin =
+          reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
+      if (!inet_ntop(AF_INET, &sin->sin_addr, ip_buf, sizeof(ip_buf))) {
+        continue;
+      }
+
+      const std::string ip(ip_buf);
+      if (ip.empty()) {
+        continue;
+      }
+      const bool is_link_local = (ip.rfind("169.254.", 0) == 0);
+      if (!is_link_local && IsPreferredInterfaceName(ifa->ifa_name)) {
+        return ip;
+      }
+      if (!is_link_local && fallback_non_link_local.empty()) {
+        fallback_non_link_local = ip;
+      } else if (fallback_any.empty()) {
+        fallback_any = ip;
+      }
+    }
+
+    if (!fallback_non_link_local.empty()) {
+      return fallback_non_link_local;
+    }
+    if (!fallback_any.empty()) {
+      return fallback_any;
+    }
+    return "127.0.0.1";
+  }
+
+  int port_;
 };
 
 class GetDevicesHandler {

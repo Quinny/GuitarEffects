@@ -13,6 +13,243 @@ function fetchJson(url) {
   });
 }
 
+function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text);
+  }
+  return new Promise((resolve, reject) => {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      if (ok) {
+        resolve();
+      } else {
+        reject(new Error('Copy command failed'));
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+// Header button & popover showing an offline QR code and LAN URLs for phones.
+class ConnectPhoneControl extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      info: null,
+      open: false,
+      copiedKey: ''
+    };
+    this.wrapperRef = null;
+    this.copyTimer = null;
+    this.isMountedFlag = false;
+    this.setWrapperRef = this.setWrapperRef.bind(this);
+    this.toggleOpen = this.toggleOpen.bind(this);
+    this.closePopover = this.closePopover.bind(this);
+    this.handleOutsideClick = this.handleOutsideClick.bind(this);
+    this.handleKeyDown = this.handleKeyDown.bind(this);
+  }
+
+  componentDidMount() {
+    this.isMountedFlag = true;
+    document.addEventListener('mousedown', this.handleOutsideClick);
+    document.addEventListener('keydown', this.handleKeyDown);
+    fetchJson('/api/network-info')
+      .then((data) => {
+        if (this.isMountedFlag) {
+          this.setState({ info: data });
+        }
+      })
+      .catch((err) => console.error('Failed to load network info:', err));
+  }
+
+  componentWillUnmount() {
+    this.isMountedFlag = false;
+    document.removeEventListener('mousedown', this.handleOutsideClick);
+    document.removeEventListener('keydown', this.handleKeyDown);
+    if (this.copyTimer) {
+      clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+  }
+
+  setWrapperRef(el) {
+    this.wrapperRef = el;
+  }
+
+  toggleOpen() {
+    this.setState((prev) => ({ open: !prev.open }));
+  }
+
+  closePopover() {
+    if (this.state.open) {
+      this.setState({ open: false });
+    }
+  }
+
+  handleOutsideClick(event) {
+    if (
+      this.state.open &&
+      this.wrapperRef &&
+      !this.wrapperRef.contains(event.target)
+    ) {
+      this.setState({ open: false });
+    }
+  }
+
+  handleKeyDown(event) {
+    if (this.state.open && event.key === 'Escape') {
+      this.setState({ open: false });
+    }
+  }
+
+  copyUrl(key, value) {
+    if (!value) {
+      return;
+    }
+    copyTextToClipboard(value)
+      .then(() => {
+        if (!this.isMountedFlag) {
+          return;
+        }
+        if (this.copyTimer) {
+          clearTimeout(this.copyTimer);
+        }
+        this.setState({ copiedKey: key });
+        this.copyTimer = setTimeout(() => {
+          if (this.isMountedFlag) {
+            this.setState({ copiedKey: '' });
+          }
+        }, 1500);
+      })
+      .catch((err) => console.error('Copy failed:', err));
+  }
+
+  renderUrlRow(label, key, urlValue) {
+    if (!urlValue) {
+      return null;
+    }
+    const copied = this.state.copiedKey === key;
+    return (
+      <div className="mt-2">
+        <div className="small text-muted mb-1">{label}</div>
+        <div className="connect-phone-url-row">
+          <a
+            href={urlValue}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="connect-phone-url-link text-info"
+            title={urlValue}>
+            {urlValue}
+          </a>
+          <button
+            type="button"
+            className={
+              'btn btn-sm py-0 px-2 ' +
+              (copied ? 'btn-success' : 'btn-outline-light')
+            }
+            onClick={() => this.copyUrl(key, urlValue)}>
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  render() {
+    const info = this.state.info;
+    const qr =
+      this.state.open &&
+      info &&
+      info.url &&
+      window.QrCode &&
+      typeof window.QrCode.encode === 'function'
+        ? window.QrCode.encode(info.url, 4)
+        : null;
+
+    return (
+      <div className="connect-phone-wrapper ml-2 mb-1" ref={this.setWrapperRef}>
+        <button
+          type="button"
+          className={
+            'btn btn-sm connect-phone-btn ' +
+            (this.state.open ? 'btn-success' : 'btn-outline-success')
+          }
+          onClick={this.toggleOpen}
+          title="Scan QR code to open Pedal Board on your phone">
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            aria-hidden="true">
+            <path d="M1 1h6v6H1V1zm1.5 1.5v3h3v-3h-3zM9 1h6v6H9V1zm1.5 1.5v3h3v-3h-3zM1 9h6v6H1V9zm1.5 1.5v3h3v-3h-3zM9 9h2v2H9V9zm2 2h2v2h-2v-2zm2-2h2v2h-2V9zm-4 4h2v2H9v-2zm4 0h2v2h-2v-2z" />
+          </svg>
+          <span>Connect Phone</span>
+        </button>
+
+        {this.state.open && (
+          <div
+            className="card connect-phone-popover"
+            role="dialog"
+            aria-label="Connect Phone">
+            <div className="card-body p-3">
+              <div className="d-flex justify-content-between align-items-center mb-1">
+                <strong className="mb-0">Connect Phone</strong>
+                <button
+                  type="button"
+                  className="close text-light"
+                  aria-label="Close"
+                  onClick={this.closePopover}>
+                  <span aria-hidden="true">&times;</span>
+                </button>
+              </div>
+              <div className="small text-muted mb-2">
+                Scan on the same Wi-Fi network:
+              </div>
+
+              {info ? (
+                <div>
+                  {qr && (
+                    <div className="my-2">
+                      <svg
+                        className="connect-phone-qr"
+                        viewBox={'0 0 ' + qr.viewSize + ' ' + qr.viewSize}
+                        width="196"
+                        height="196"
+                        shapeRendering="crispEdges"
+                        role="img"
+                        aria-label={'QR code for ' + info.url}>
+                        <rect width="100%" height="100%" fill="#ffffff" />
+                        <path d={qr.pathData} fill="#000000" />
+                      </svg>
+                    </div>
+                  )}
+                  {this.renderUrlRow('IP Address', 'ip', info.url)}
+                  {this.renderUrlRow('Local Hostname (.local)', 'mdns', info.mdnsUrl)}
+                </div>
+              ) : (
+                <div className="small text-muted py-2 text-center">
+                  Loading network info...
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+}
+
 // A pedal which is available to be added as an active pedal.
 class AvailablePedal extends React.Component {
   constructor(props) {
@@ -433,6 +670,8 @@ class DeviceSelector extends React.Component {
               {this.state.sampleRate} Hz
             </span>
           )}
+
+          <ConnectPhoneControl />
         </div>
         {this.state.error && (
           <div className="text-danger text-center small mt-1">
