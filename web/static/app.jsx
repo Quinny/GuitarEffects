@@ -710,8 +710,9 @@ class DeviceSelector extends React.Component {
     this.isMountedFlag = false;
   }
 
-  refreshDevices() {
-    fetchJson('/devices')
+  refreshDevices(forceRescan) {
+    const url = forceRescan === true ? '/devices?rescan=1' : '/devices';
+    fetchJson(url)
       .then((data) => {
         if (!this.isMountedFlag) {
           return;
@@ -814,7 +815,7 @@ class DeviceSelector extends React.Component {
             type="button"
             className="btn btn-outline-secondary btn-sm mb-1"
             disabled={this.state.switching}
-            onClick={this.refreshDevices}
+            onClick={() => this.refreshDevices(true)}
             title="Re-scan connected audio interfaces">
             Rescan
           </button>

@@ -187,6 +187,11 @@ inline int callback(void* output_buffer, void* input_buffer,
 
 class AudioTransformer {
 public:
+  struct DeviceEntry {
+    int device_index;
+    RtAudio::DeviceInfo info;
+  };
+
   // Virtual input device ID used when streaming from the pre-recorded demo riff
   // instead of a physical audio input device.
   static constexpr int kDemoInputDeviceId = -1;
@@ -301,6 +306,11 @@ public:
     return output_device_id_;
   }
 
+  std::vector<DeviceEntry> known_devices() const {
+    std::lock_guard<std::mutex> lock(control_mu_);
+    return known_devices_;
+  }
+
   unsigned int frames_to_buffer() const {
     std::lock_guard<std::mutex> lock(control_mu_);
     return frames_to_buffer_;
@@ -349,15 +359,31 @@ private:
   void OpenStreamLocked(int input_device_index, int output_device_index) {
     // Recreate RtAudio instance so newly connected/disconnected USB audio
     // interfaces are discovered and backend state is completely fresh.
+    // Probe all devices NOW (while any previous stream is closed) with ALSA
+    // probe warnings muted so unplugged HDMI ports don't spam stderr and active
+    // Linux ALSA `hw:` devices never appear "busy" to UI device queries.
     audio_interface_ = std::make_unique<RtAudio>();
+    audio_interface_->showWarnings(false);
     const int device_count =
         static_cast<int>(audio_interface_->getDeviceCount());
+
+    std::vector<RtAudio::DeviceInfo> all_infos(
+        static_cast<std::size_t>(std::max(0, device_count)));
+    known_devices_.clear();
+    for (int i = 0; i < device_count; ++i) {
+      all_infos[static_cast<std::size_t>(i)] =
+          audio_interface_->getDeviceInfo(static_cast<unsigned int>(i));
+      if (all_infos[static_cast<std::size_t>(i)].probed) {
+        known_devices_.push_back(
+            DeviceEntry{i, all_infos[static_cast<std::size_t>(i)]});
+      }
+    }
 
     if (output_device_index < 0 || output_device_index >= device_count) {
       throw std::out_of_range("Output audio device index out of range");
     }
-    const auto output_device =
-        audio_interface_->getDeviceInfo(static_cast<unsigned int>(output_device_index));
+    const auto& output_device =
+        all_infos[static_cast<std::size_t>(output_device_index)];
     if (!output_device.probed || output_device.outputChannels == 0) {
       throw std::runtime_error("Selected output device has no output channels");
     }
@@ -368,8 +394,7 @@ private:
       if (input_device_index < 0 || input_device_index >= device_count) {
         throw std::out_of_range("Input audio device index out of range");
       }
-      input_device = audio_interface_->getDeviceInfo(
-          static_cast<unsigned int>(input_device_index));
+      input_device = all_infos[static_cast<std::size_t>(input_device_index)];
       if (!input_device.probed || input_device.inputChannels == 0) {
         throw std::runtime_error("Selected input device has no input channels");
       }
@@ -433,6 +458,7 @@ private:
   int output_device_id_ = 0;
   std::uint32_t sample_rate_ = 44100;
   unsigned int frames_to_buffer_ = 0;
+  std::vector<DeviceEntry> known_devices_;
 };
 
 #endif /* AUDIO_TRANSFORMER_H */

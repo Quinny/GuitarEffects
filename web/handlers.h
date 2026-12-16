@@ -50,12 +50,18 @@ public:
   void AttachTransformer(AudioTransformer* transformer) {
     std::lock_guard<std::mutex> lock(mu_);
     transformer_ = transformer;
+    if (transformer_) {
+      SyncCacheFromTransformerLocked();
+    }
   }
 
   static std::vector<AudioDeviceEntry> EnumerateDevices(
       int* default_input_id = nullptr, int* default_output_id = nullptr) {
     std::vector<AudioDeviceEntry> devices;
     RtAudio audio;
+    // Silence benign ALSA `snd_pcm_open` warnings on unplugged HDMI audio ports
+    // (`Unknown error 524`) and busy `hw:` subdevices during enumeration.
+    audio.showWarnings(false);
     if (default_input_id) {
       *default_input_id = static_cast<int>(audio.getDefaultInputDevice());
     }
@@ -75,11 +81,15 @@ public:
   }
 
   // Determine initial (input_id, output_id) from devices.txt, falling back
-  // automatically to system default devices without blocking on stdin.
+  // automatically to connected hardware devices without blocking on stdin.
   std::pair<int, int> SelectInitialDevices(bool force_demo_input) {
     int default_in = -1;
     int default_out = -1;
     const auto all_devices = EnumerateDevices(&default_in, &default_out);
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      cached_devices_ = all_devices;
+    }
 
     int selected_input = AudioTransformer::kDemoInputDeviceId;
     int selected_output = -1;
@@ -117,27 +127,6 @@ public:
       }
     }
 
-    if (!found_saved_output) {
-      for (const auto& d : all_devices) {
-        if (d.device_index == default_out && d.info.outputChannels > 0) {
-          selected_output = d.device_index;
-          break;
-        }
-      }
-      if (selected_output < 0) {
-        for (const auto& d : all_devices) {
-          if (d.info.outputChannels > 0) {
-            selected_output = d.device_index;
-            break;
-          }
-        }
-      }
-    }
-
-    if (selected_output < 0) {
-      throw std::runtime_error("No audio output devices available");
-    }
-
     if (force_demo_input) {
       selected_input = AudioTransformer::kDemoInputDeviceId;
     } else if (!found_saved_input) {
@@ -163,6 +152,40 @@ public:
       }
     }
 
+    if (!found_saved_output) {
+      // If a full-duplex hardware input interface (such as a USB guitar audio
+      // interface) was auto-selected, prefer its own output so input & output
+      // share the same hardware clock on ALSA.
+      if (selected_input >= 0) {
+        for (const auto& d : all_devices) {
+          if (d.device_index == selected_input && d.info.outputChannels > 0) {
+            selected_output = d.device_index;
+            break;
+          }
+        }
+      }
+      if (selected_output < 0) {
+        for (const auto& d : all_devices) {
+          if (d.device_index == default_out && d.info.outputChannels > 0) {
+            selected_output = d.device_index;
+            break;
+          }
+        }
+      }
+      if (selected_output < 0) {
+        for (const auto& d : all_devices) {
+          if (d.info.outputChannels > 0) {
+            selected_output = d.device_index;
+            break;
+          }
+        }
+      }
+    }
+
+    if (selected_output < 0) {
+      throw std::runtime_error("No audio output devices available");
+    }
+
     std::string in_label = kDemoRiffDisplayName;
     std::string out_label = "Unknown";
     for (const auto& d : all_devices) {
@@ -179,11 +202,11 @@ public:
     return {selected_input, selected_output};
   }
 
-  crow::json::wvalue DescribeDevices() const {
-    const auto all_devices = EnumerateDevices();
+  crow::json::wvalue DescribeDevices(bool force_rescan = false) const {
     int active_in = AudioTransformer::kDemoInputDeviceId;
     int active_out = -1;
     std::uint32_t sample_rate = 44100;
+    std::vector<AudioDeviceEntry> all_devices;
 
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -191,7 +214,47 @@ public:
         active_in = transformer_->input_device_id();
         active_out = transformer_->output_device_id();
         sample_rate = transformer_->sample_rate();
+        SyncCacheFromTransformerLocked();
       }
+      all_devices = cached_devices_;
+    }
+
+    if (force_rescan || all_devices.empty()) {
+      auto fresh = EnumerateDevices();
+      std::lock_guard<std::mutex> lock(mu_);
+      // On Linux ALSA, opening a `hw:X,Y` stream holds its capture/playback
+      // subdevices exclusively (`EBUSY`), causing a live probe to report 0
+      // channels or `probed = false` for the active device. Merge cached
+      // capabilities for active open devices so they never vanish on Rescan.
+      for (const auto& prev : cached_devices_) {
+        const bool is_active =
+            (prev.device_index == active_in || prev.device_index == active_out);
+        if (!is_active) {
+          continue;
+        }
+        bool found = false;
+        for (auto& cur : fresh) {
+          if (cur.device_index == prev.device_index) {
+            if (cur.info.inputChannels == 0 && prev.info.inputChannels > 0) {
+              cur.info.inputChannels = prev.info.inputChannels;
+            }
+            if (cur.info.outputChannels == 0 && prev.info.outputChannels > 0) {
+              cur.info.outputChannels = prev.info.outputChannels;
+            }
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          fresh.push_back(prev);
+        }
+      }
+      std::sort(fresh.begin(), fresh.end(),
+                [](const AudioDeviceEntry& a, const AudioDeviceEntry& b) {
+                  return a.device_index < b.device_index;
+                });
+      cached_devices_ = fresh;
+      all_devices = std::move(fresh);
     }
 
     std::vector<crow::json::wvalue> inputs;
@@ -244,7 +307,13 @@ public:
       return false;
     }
 
-    const auto all_devices = EnumerateDevices();
+    std::vector<AudioDeviceEntry> all_devices;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      SyncCacheFromTransformerLocked();
+      all_devices = cached_devices_;
+    }
+
     std::string in_name = (input_id == AudioTransformer::kDemoInputDeviceId)
                               ? kDemoRiffConfigName
                               : "";
@@ -269,8 +338,25 @@ public:
   }
 
 private:
+  void SyncCacheFromTransformerLocked() const {
+    if (!transformer_) {
+      return;
+    }
+    const auto snapshot = transformer_->known_devices();
+    if (snapshot.empty()) {
+      return;
+    }
+    cached_devices_.clear();
+    cached_devices_.reserve(snapshot.size());
+    for (const auto& entry : snapshot) {
+      cached_devices_.push_back(
+          AudioDeviceEntry{entry.device_index, entry.info});
+    }
+  }
+
   std::string devices_file_;
   mutable std::mutex mu_;
+  mutable std::vector<AudioDeviceEntry> cached_devices_;
   AudioTransformer* transformer_ = nullptr;
 };
 
@@ -674,8 +760,9 @@ public:
   explicit GetDevicesHandler(const AudioDeviceManager* device_manager)
       : device_manager_(device_manager) {}
 
-  crow::response operator()() const {
-    return crow::response(device_manager_->DescribeDevices());
+  crow::response operator()(const crow::request& request) const {
+    const bool force_rescan = (request.url_params.get("rescan") != nullptr);
+    return crow::response(device_manager_->DescribeDevices(force_rescan));
   }
 
 private:
